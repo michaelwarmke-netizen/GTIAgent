@@ -2,6 +2,7 @@ package com.govtech.intel.dossier
 
 import com.govtech.intel.model.CitationAudit
 import com.govtech.intel.model.Dossier
+import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.ScopeSpec
 import com.govtech.intel.model.ScoredLandscape
 import kotlinx.serialization.encodeToString
@@ -27,6 +28,7 @@ object DossierAssembler {
         markdownNarrative: String,
         generatedAt: Instant = Instant.now(),
         includeInlineJson: Boolean = false,
+        synthesisProjection: DossierSynthesisOutput? = null,
     ): AssembledDossier {
         val dossier = Dossier(
             schemaVersion = "1.0",
@@ -40,6 +42,7 @@ object DossierAssembler {
             vendors = landscape.vendors,
             citationAudit = citationAudit,
             markdownNarrative = markdownNarrative,
+            synthesisProjection = synthesisProjection,
         )
         val dossierJson = json.encodeToString(dossier)
         val chatOutput = if (includeInlineJson) {

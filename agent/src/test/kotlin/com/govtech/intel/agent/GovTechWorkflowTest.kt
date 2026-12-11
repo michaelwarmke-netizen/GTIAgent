@@ -71,7 +71,7 @@ class GovTechWorkflowTest {
                     return emptyList()
                 }
             },
-            synthesizerLlm = SynthesizerLlmPort { _, _, _, _ -> "unused" },
+            synthesizerLlm = SynthesizerLlmPort.fromMarkdown { _, _, _, _ -> "unused" },
             today = today,
             skipHitl = true,
         )
@@ -153,7 +153,7 @@ class GovTechWorkflowTest {
                         ),
                     )
             },
-            synthesizerLlm = SynthesizerLlmPort { _, _, _, feedback ->
+            synthesizerLlm = SynthesizerLlmPort.fromMarkdown { _, _, _, feedback ->
                 synthAttempt++
                 if (synthAttempt == 1) {
                     // Intentionally hallucinate a contract ID on attempt 1 to verify retry loop
@@ -221,7 +221,7 @@ class GovTechWorkflowTest {
                 override suspend fun lookupVendor(dunsClean: String?, normalizedName: String, dbaAlias: String?, knownSbirContracts: Set<String>) = emptySpend()
                 override suspend fun searchNonSbirIncumbents(scope: ScopeSpec, excludeNormalizedNames: Set<String>, limit: Int) = emptyList<NonSbirIncumbent>()
             },
-            synthesizerLlm = SynthesizerLlmPort { _, _, _, _ ->
+            synthesizerLlm = SynthesizerLlmPort.fromMarkdown { _, _, _, _ ->
                 synthAttempts++
                 "Always hallucinating [SBIR:BOGUS-$synthAttempts] and $777M"
             },
@@ -295,7 +295,7 @@ class GovTechWorkflowTest {
                         ),
                     )
             },
-            synthesizerLlm = SynthesizerLlmPort { _, _, _, _ ->
+            synthesizerLlm = SynthesizerLlmPort.fromMarkdown { _, _, _, _ ->
                 "# Dossier\nVerified [SBIR:FA8649-24-C-0002], [USPTO:11328000], and [USASpending:FA864920D0001]."
             },
             today = today,
@@ -421,7 +421,7 @@ class GovTechWorkflowTest {
             embeddingClient = fakeEmbedder(),
             usptoLookup = UsptoLookupPort { _, _ -> emptyUspto() },
             usaSpendingLookup = UsaSpendingClient(transport = transport, cache = null, noCache = true),
-            synthesizerLlm = SynthesizerLlmPort { _, _, _, _ -> "# Dossier" },
+            synthesizerLlm = SynthesizerLlmPort.fromMarkdown { _, _, _, _ -> "# Dossier" },
             today = today,
             skipHitl = true,
         )

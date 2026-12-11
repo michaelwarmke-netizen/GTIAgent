@@ -1,0 +1,100 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: gti-agent
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "2"
+        run.googleapis.com/container-dependencies: '{"gti-agent":["gti-patent-mcp-server"]}'
+        run.googleapis.com/execution-environment: gen2
+    spec:
+      timeoutSeconds: 300
+      containers:
+        - name: gti-agent
+          image: REGION-docker.pkg.dev/PROJECT_ID/gti-agent/gti-agent:v1
+          command: ["/app/agent/bin/agent"]
+          args: ["--api"]
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          env:
+            - name: GTI_MCP_SERVER_URL
+              value: "http://127.0.0.1:8081/mcp"
+            - name: GTI_SBIR_DB_PATH
+              value: "/app/data/sbir_intel.duckdb"
+            - name: GTI_API_CACHE_DB_PATH
+              value: "/tmp/api_cache.duckdb"
+            - name: GTI_INTAKE_MODEL
+              value: "gemini-3.5-flash-lite"
+            - name: GTI_SYNTH_MODEL
+              value: "gemini-3.5-flash-lite"
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gti-gemini-api-key
+                  key: latest
+            - name: GTI_MCP_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gti-mcp-access-token
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 30
+            failureThreshold: 3
+
+        - name: gti-patent-mcp-server
+          image: REGION-docker.pkg.dev/PROJECT_ID/gti-agent/gti-agent:v1
+          command: ["/app/mcp-server/bin/mcp-server"]
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          env:
+            - name: GTI_MCP_HOST
+              value: "127.0.0.1"
+            - name: GTI_MCP_PORT
+              value: "8081"
+            - name: GTI_MCP_API_CACHE_DB_PATH
+              value: "/tmp/mcp_api_cache.duckdb"
+            - name: USPTO_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gti-uspto-api-key
+                  key: latest
+            - name: GTI_MCP_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gti-mcp-access-token
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            failureThreshold: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            periodSeconds: 30
+            failureThreshold: 3

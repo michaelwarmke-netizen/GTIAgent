@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "govtech-market-gap-agent"
 
-include(":core", ":ingest", ":agent")
+include(":core", ":ingest", ":mcp-server", ":agent")

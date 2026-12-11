@@ -10,10 +10,22 @@ data class EnvironmentConfig(
     val synthModel: String = DEFAULT_MODEL,
     val sbirDbPath: Path = Path.of("data/sbir_intel.duckdb"),
     val apiCacheDbPath: Path = Path.of("data/api_cache.duckdb"),
+    val mcpApiCacheDbPath: Path = Path.of("data/mcp_api_cache.duckdb"),
+    val mcpServerUrl: String = DEFAULT_MCP_SERVER_URL,
+    val mcpAccessToken: String = "",
+    val mcpAdminToken: String = "",
+    val otelOtlpEndpoint: String = "",
     val noCache: Boolean = false,
     val skipHitl: Boolean = false,
     val includeInlineJson: Boolean = false,
 ) {
+    fun knownSecrets(): List<String> = listOf(
+        geminiApiKey,
+        usptoApiKey,
+        mcpAccessToken,
+        mcpAdminToken,
+    ).filter { it.isNotBlank() }
+
     fun requireReadableSbirDatabase() {
         if (!Files.isRegularFile(sbirDbPath) || !Files.isReadable(sbirDbPath)) {
             throw IllegalStateException(
@@ -25,6 +37,7 @@ data class EnvironmentConfig(
 
     companion object {
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_MCP_SERVER_URL = "http://127.0.0.1:8081/mcp"
 
         fun load(
             envFile: Path = Path.of(".env"),
@@ -46,6 +59,11 @@ data class EnvironmentConfig(
                 synthModel = resolve("GTI_SYNTH_MODEL", DEFAULT_MODEL),
                 sbirDbPath = Path.of(resolve("GTI_SBIR_DB_PATH", "data/sbir_intel.duckdb")),
                 apiCacheDbPath = Path.of(resolve("GTI_API_CACHE_DB_PATH", "data/api_cache.duckdb")),
+                mcpApiCacheDbPath = Path.of(resolve("GTI_MCP_API_CACHE_DB_PATH", "data/mcp_api_cache.duckdb")),
+                mcpServerUrl = resolve("GTI_MCP_SERVER_URL", DEFAULT_MCP_SERVER_URL),
+                mcpAccessToken = resolve("GTI_MCP_ACCESS_TOKEN"),
+                mcpAdminToken = resolve("GTI_MCP_ADMIN_TOKEN"),
+                otelOtlpEndpoint = resolve("OTEL_EXPORTER_OTLP_ENDPOINT"),
                 noCache = noCache,
                 skipHitl = skipHitl,
                 includeInlineJson = includeInlineJson,

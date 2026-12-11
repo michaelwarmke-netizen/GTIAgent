@@ -1,0 +1,12 @@
+.git
+.gitignore
+.gradle
+.idea
+.kotlin
+.env
+.scratch
+*/build
+build
+data/raw
+data/api_cache.duckdb*
+*.log

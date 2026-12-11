@@ -16,3 +16,15 @@ subprojects {
         useJUnitPlatform()
     }
 }
+
+tasks.register("mcpVerify") {
+    description = "Runs live local MCP security and failure verification tests."
+    group = "verification"
+    dependsOn(":agent:mcpVerify")
+}
+
+tasks.register("liveEval") {
+    description = "Runs Tier 2 live Gemini + local MCP evaluation trajectories."
+    group = "verification"
+    dependsOn(":agent:liveEval")
+}

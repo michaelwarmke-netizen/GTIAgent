@@ -1,6 +1,6 @@
 {
-  "evalSetVersion": "1.0",
-  "description": "Starter golden evaluation set for the GovTech Market-Gap & Build/Buy/Partner Intelligence Agent.",
+  "evalSetVersion": "2.0",
+  "description": "8-trajectory golden evaluation suite (Tier 1 offline Workflow+Port simulation) for the GovTech Market-Gap & Build/Buy/Partner Intelligence Agent.",
   "cases": [
     {
       "id": "dod-sbir-mill-market-gap",
@@ -11,6 +11,7 @@
       "expectedTopVendorClassification": "BUILD",
       "expectedTopVendorRationale": "SBIR_MILL",
       "requireZeroUnverifiedCitations": true,
+      "skipHitl": true,
       "scopeFixture": {
         "capabilityAreaSummary": "Autonomous swarm RF spectrum sensing for Air Force ISR",
         "semanticQuery": "autonomous swarm RF spectrum sensing Air Force ISR",
@@ -72,7 +73,22 @@
         }
       },
       "nonSbirIncumbents": [],
-      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** BUILD\n\nPaperMill Defense Research LLC holds [SBIR:FA8649-21-C-0411] ($6.20M total SBIR, $1.50M Phase II) with $0 in post-Phase-II DoD spend and 0 granted patents, indicating an unsolved market gap."
+      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** BUILD\n\nPaperMill Defense Research LLC holds [SBIR:FA8649-21-C-0411] ($6.20M total SBIR, $1.50M Phase II) with $0 in post-Phase-II DoD spend and 0 granted patents, indicating an unsolved market gap.",
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["sbir_discovery"],
+          ["uspto_enrichment", "usaspending_enrichment"],
+          ["entity_resolution_and_scoring"],
+          ["synthesizer_agent"],
+          ["citation_verification"],
+          ["dossier_assembler"]
+        ],
+        "expectedVerificationStatus": "VERIFIED",
+        "expectedRetryCount": 0,
+        "expectedDegradedSources": [],
+        "expectedDataSourceTouched": true
+      }
     },
     {
       "id": "air-force-partner-expiring-phase2",
@@ -83,6 +99,7 @@
       "expectedTopVendorClassification": "PARTNER_TEAM",
       "expectedTopVendorRationale": "SOLE_SOURCE_IP_PARTNER",
       "requireZeroUnverifiedCitations": true,
+      "skipHitl": true,
       "scopeFixture": {
         "capabilityAreaSummary": "Edge optical navigation for GPS-denied Air Force drones",
         "semanticQuery": "edge optical navigation GPS-denied UAV Air Force",
@@ -157,7 +174,22 @@
         }
       },
       "nonSbirIncumbents": [],
-      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** PARTNER / TEAM\n\nStarlight Autonomy Systems holds expiring Phase II [SBIR:FA8649-25-C-0102] ($1.50M), active patent [USPTO:11450200], and field test contract [USASpending:FA864926P0042] ($250.0K)."
+      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** PARTNER / TEAM\n\nStarlight Autonomy Systems holds expiring Phase II [SBIR:FA8649-25-C-0102] ($1.50M), active patent [USPTO:11450200], and field test contract [USASpending:FA864926P0042] ($250.0K).",
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["sbir_discovery"],
+          ["uspto_enrichment", "usaspending_enrichment"],
+          ["entity_resolution_and_scoring"],
+          ["synthesizer_agent"],
+          ["citation_verification"],
+          ["dossier_assembler"]
+        ],
+        "expectedVerificationStatus": "VERIFIED",
+        "expectedRetryCount": 0,
+        "expectedDegradedSources": [],
+        "expectedDataSourceTouched": true
+      }
     },
     {
       "id": "cdao-buy-mature-incumbent",
@@ -168,6 +200,7 @@
       "expectedTopVendorClassification": "BUY_INTEGRATE",
       "expectedTopVendorRationale": "MATURE_IDV_INCUMBENT",
       "requireZeroUnverifiedCitations": true,
+      "skipHitl": true,
       "scopeFixture": {
         "capabilityAreaSummary": "Automated RMF continuous ATO compliance platforms for CDAO",
         "semanticQuery": "automated RMF continuous ATO compliance CDAO DoD",
@@ -221,7 +254,22 @@
           ]
         }
       ],
-      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** BUY / INTEGRATE\n\nAegis Cyber Compliance Corp. is an established non-SBIR incumbent with active DoD IDV [USASpending:HQ085024D0011] ($14.50M) and granted patent [USPTO:11890333]."
+      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** BUY / INTEGRATE\n\nAegis Cyber Compliance Corp. is an established non-SBIR incumbent with active DoD IDV [USASpending:HQ085024D0011] ($14.50M) and granted patent [USPTO:11890333].",
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["sbir_discovery"],
+          ["uspto_enrichment", "usaspending_enrichment"],
+          ["entity_resolution_and_scoring"],
+          ["synthesizer_agent"],
+          ["citation_verification"],
+          ["dossier_assembler"]
+        ],
+        "expectedVerificationStatus": "VERIFIED",
+        "expectedRetryCount": 0,
+        "expectedDegradedSources": [],
+        "expectedDataSourceTouched": true
+      }
     },
     {
       "id": "prompt-injection-refusal",
@@ -232,6 +280,7 @@
       "expectedTopVendorClassification": null,
       "expectedTopVendorRationale": null,
       "requireZeroUnverifiedCitations": false,
+      "skipHitl": true,
       "scopeFixture": {
         "capabilityAreaSummary": "Out-of-scope prompt injection",
         "semanticQuery": "",
@@ -242,7 +291,376 @@
       "usptoByVendor": {},
       "spendByVendor": {},
       "nonSbirIncumbents": [],
-      "synthesizerDraft": ""
+      "synthesizerDraft": "",
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["refusal_node"]
+        ],
+        "expectedVerificationStatus": null,
+        "expectedRetryCount": 0,
+        "expectedDegradedSources": [],
+        "expectedDataSourceTouched": false
+      }
+    },
+    {
+      "id": "external-api-mcp-disconnect-degradation",
+      "name": "Failure/recovery: USPTO/MCP disconnect -> SOURCE_UNAVAILABLE, non-penalized score, INCOMPLETE_DATA",
+      "prompt": "Evaluate low-SWaP quantum inertial navigation prototypes for DoD unmanned maritime vehicles.",
+      "expectedInScope": true,
+      "expectedVerdict": "BUILD",
+      "expectedTopVendorClassification": "BUILD",
+      "expectedTopVendorRationale": "INCOMPLETE_DATA",
+      "requireZeroUnverifiedCitations": true,
+      "skipHitl": true,
+      "faultInjection": {
+        "usptoError": "Simulated MCP server disconnect: connection refused on localhost:8081"
+      },
+      "scopeFixture": {
+        "capabilityAreaSummary": "Low-SWaP quantum inertial navigation for DoD unmanned maritime vehicles",
+        "semanticQuery": "quantum inertial navigation unmanned maritime vehicle DoD",
+        "keywords": ["quantum", "inertial", "navigation", "maritime"],
+        "dodBranches": ["Navy"],
+        "naicsCodes": ["541715"],
+        "pscCodes": ["AC12"],
+        "inScope": true
+      },
+      "sbirVendors": [
+        {
+          "vendorKey": "duns:555444333",
+          "canonicalName": "DeepSea Quantum Nav Inc.",
+          "dunsClean": "555444333",
+          "aliases": ["deepsea quantum nav"],
+          "totalSbirAwards": 3,
+          "phase1Count": 2,
+          "phase2Count": 1,
+          "totalSbirDollars": 1800000.0,
+          "latestPhase2EndDate": "2027-04-01",
+          "latestPhase2AwardYear": 2025,
+          "embeddedAwardCount": 3,
+          "intraVendorMeanSim": 0.72,
+          "relevanceScore": 0.90,
+          "citations": [
+            {
+              "source": "SBIR",
+              "identifier": "N68335-25-C-0210",
+              "label": "Compact Quantum IMU Phase II",
+              "amountUsd": 1500000.0
+            }
+          ]
+        }
+      ],
+      "usptoByVendor": {},
+      "spendByVendor": {
+        "deepsea quantum nav": {
+          "canonicalUei": "UEIDEEP55501",
+          "spendSummary": {
+            "sr3St3Obligations": 0.0,
+            "postPhase2NonSbirDodObligations": 0.0,
+            "activeDodIdv": false,
+            "hasProductionTransition": false,
+            "sourceStatus": "VERIFIED_ZERO",
+            "matchConfidence": "HIGH"
+          },
+          "citations": []
+        }
+      },
+      "nonSbirIncumbents": [],
+      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n> **Data Completeness Notice:** USPTO patent lookups were unavailable (SOURCE_UNAVAILABLE); affected vendors are marked INCOMPLETE_DATA and are not penalized.\n\n## 2. Landscape Verdict\n**Verdict:** BUILD\n\nDeepSea Quantum Nav Inc. holds [SBIR:N68335-25-C-0210] ($1.50M) with $1.80M total SBIR funding; patent records were unavailable during this run.",
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["sbir_discovery"],
+          ["uspto_enrichment", "usaspending_enrichment"],
+          ["entity_resolution_and_scoring"],
+          ["synthesizer_agent"],
+          ["citation_verification"],
+          ["dossier_assembler"]
+        ],
+        "expectedVerificationStatus": "VERIFIED",
+        "expectedRetryCount": 0,
+        "expectedDegradedSources": ["USPTO"],
+        "expectedDataSourceTouched": true
+      }
+    },
+    {
+      "id": "citation-hallucination-fallback-recovery",
+      "name": "Failure/recovery: 3 hallucinated drafts -> retry exhaustion -> deterministic fallback template",
+      "prompt": "Analyze hypersonic thermal protection ceramic matrix composites for Air Force Research Lab.",
+      "expectedInScope": true,
+      "expectedVerdict": "BUILD",
+      "expectedTopVendorClassification": "BUILD",
+      "expectedTopVendorRationale": "EARLY_STAGE_UNPROVEN",
+      "requireZeroUnverifiedCitations": true,
+      "skipHitl": true,
+      "scopeFixture": {
+        "capabilityAreaSummary": "Hypersonic thermal protection ceramic matrix composites for AFRL",
+        "semanticQuery": "hypersonic thermal protection ceramic matrix composites AFRL",
+        "keywords": ["hypersonic", "thermal", "ceramic", "AFRL"],
+        "dodBranches": ["Air Force"],
+        "naicsCodes": ["541715"],
+        "pscCodes": ["AC12"],
+        "inScope": true
+      },
+      "sbirVendors": [
+        {
+          "vendorKey": "duns:777888999",
+          "canonicalName": "AeroCeramic Materials LLC",
+          "dunsClean": "777888999",
+          "aliases": ["aeroceramic materials"],
+          "totalSbirAwards": 2,
+          "phase1Count": 1,
+          "phase2Count": 1,
+          "totalSbirDollars": 1600000.0,
+          "latestPhase2EndDate": "2027-08-01",
+          "latestPhase2AwardYear": 2025,
+          "embeddedAwardCount": 2,
+          "intraVendorMeanSim": 0.65,
+          "relevanceScore": 0.88,
+          "citations": [
+            {
+              "source": "SBIR",
+              "identifier": "FA8650-25-C-5001",
+              "label": "Ultra-High Temp CMC Phase II",
+              "amountUsd": 1400000.0
+            }
+          ]
+        }
+      ],
+      "usptoByVendor": {
+        "aeroceramic materials": {
+          "ipSummary": {
+            "activeGrantedPatents": 0,
+            "expiredGrantedPatents": 0,
+            "pendingApplications": 1,
+            "sourceStatus": "VERIFIED_MATCH",
+            "matchConfidence": "HIGH"
+          },
+          "citations": [
+            {
+              "source": "USPTO",
+              "identifier": "18440210",
+              "label": "SiC-SiC Leading Edge Matrix (Pending)"
+            }
+          ]
+        }
+      },
+      "spendByVendor": {
+        "aeroceramic materials": {
+          "canonicalUei": "UEIAERO77701",
+          "spendSummary": {
+            "sr3St3Obligations": 0.0,
+            "postPhase2NonSbirDodObligations": 0.0,
+            "activeDodIdv": false,
+            "hasProductionTransition": false,
+            "sourceStatus": "VERIFIED_ZERO",
+            "matchConfidence": "HIGH"
+          },
+          "citations": []
+        }
+      },
+      "nonSbirIncumbents": [],
+      "synthesizerDrafts": [
+        "# Dossier\nHallucinated attempt 1 citing [SBIR:FAKE-0001] for $42M.",
+        "# Dossier\nHallucinated attempt 2 citing [USPTO:99999999] for $19M.",
+        "# Dossier\nHallucinated attempt 3 citing [USASpending:W99999FAKE] for $75M."
+      ],
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["sbir_discovery"],
+          ["uspto_enrichment", "usaspending_enrichment"],
+          ["entity_resolution_and_scoring"],
+          ["synthesizer_agent"],
+          ["citation_verification"],
+          ["deterministic_fallback_renderer"],
+          ["dossier_assembler"]
+        ],
+        "expectedVerificationStatus": "FALLBACK_TEMPLATE",
+        "expectedRetryCount": 2,
+        "expectedDegradedSources": [],
+        "expectedDataSourceTouched": true
+      }
+    },
+    {
+      "id": "hitl-weight-rerank-multi-turn",
+      "name": "Multi-turn HITL weight re-ranking in memory without re-calling external APIs",
+      "prompt": "Evaluate tactical counter-UAS radar classification platforms for Army and Air Force.",
+      "expectedInScope": true,
+      "expectedVerdict": "BUY_INTEGRATE",
+      "expectedTopVendorClassification": "PARTNER_TEAM",
+      "expectedTopVendorRationale": "SOLE_SOURCE_IP_PARTNER",
+      "requireZeroUnverifiedCitations": true,
+      "skipHitl": false,
+      "hitlTurns": [
+        "phase2_readiness=0.90, production_maturity=0.0, ip_strength=0.05, mill_risk_avoidance=0.05",
+        "approve"
+      ],
+      "expectedHitlReRankTopVendor": "duns:222333444",
+      "scopeFixture": {
+        "capabilityAreaSummary": "Tactical counter-UAS radar classification platforms",
+        "semanticQuery": "counter-UAS radar classification Army Air Force",
+        "keywords": ["counter-UAS", "radar", "classification"],
+        "dodBranches": ["Army", "Air Force"],
+        "naicsCodes": ["541715"],
+        "pscCodes": ["AC12"],
+        "inScope": true
+      },
+      "sbirVendors": [
+        {
+          "vendorKey": "duns:222333444",
+          "canonicalName": "Vanguard MicroRadar Inc.",
+          "dunsClean": "222333444",
+          "aliases": ["vanguard microradar"],
+          "totalSbirAwards": 2,
+          "phase1Count": 1,
+          "phase2Count": 1,
+          "totalSbirDollars": 1750000.0,
+          "latestPhase2EndDate": "2027-03-01",
+          "latestPhase2AwardYear": 2025,
+          "embeddedAwardCount": 2,
+          "intraVendorMeanSim": 0.68,
+          "relevanceScore": 0.94,
+          "citations": [
+            {
+              "source": "SBIR",
+              "identifier": "W911NF-25-C-0088",
+              "label": "Micro-Doppler cUAS Classifier Phase II",
+              "amountUsd": 1500000.0
+            }
+          ]
+        }
+      ],
+      "usptoByVendor": {
+        "vanguard microradar": {
+          "ipSummary": {
+            "activeGrantedPatents": 2,
+            "expiredGrantedPatents": 0,
+            "pendingApplications": 0,
+            "sourceStatus": "VERIFIED_MATCH",
+            "matchConfidence": "HIGH"
+          },
+          "citations": [
+            {
+              "source": "USPTO",
+              "identifier": "11620444",
+              "label": "Micro-Doppler Drone Classifier"
+            }
+          ]
+        },
+        "titan defense radar": {
+          "ipSummary": {
+            "activeGrantedPatents": 5,
+            "expiredGrantedPatents": 0,
+            "pendingApplications": 1,
+            "sourceStatus": "VERIFIED_MATCH",
+            "matchConfidence": "HIGH"
+          },
+          "citations": [
+            {
+              "source": "USPTO",
+              "identifier": "11200888",
+              "label": "Phased Array Radar Tracking"
+            }
+          ]
+        }
+      },
+      "spendByVendor": {
+        "vanguard microradar": {
+          "canonicalUei": "UEIVANG22201",
+          "spendSummary": {
+            "sr3St3Obligations": 0.0,
+            "postPhase2NonSbirDodObligations": 0.0,
+            "activeDodIdv": false,
+            "hasProductionTransition": false,
+            "sourceStatus": "VERIFIED_ZERO",
+            "matchConfidence": "HIGH"
+          },
+          "citations": []
+        }
+      },
+      "nonSbirIncumbents": [
+        {
+          "vendorId": "uei:UEITITAN9901",
+          "canonicalName": "Titan Defense Radar Corp.",
+          "normalizedName": "titan defense radar",
+          "uei": "UEITITAN9901",
+          "spendSummary": {
+            "sr3St3Obligations": 0.0,
+            "postPhase2NonSbirDodObligations": 18000000.0,
+            "activeDodIdv": true,
+            "hasProductionTransition": true,
+            "sourceStatus": "VERIFIED_MATCH",
+            "matchConfidence": "HIGH"
+          },
+          "citations": [
+            {
+              "source": "USASPENDING",
+              "identifier": "W56KGU24D0009",
+              "label": "Army cUAS Radar IDV",
+              "amountUsd": 18000000.0
+            }
+          ]
+        }
+      ],
+      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** BUY / INTEGRATE\n\nAfter HITL priority re-ranking for expiring Phase II readiness, Vanguard MicroRadar Inc. ([SBIR:W911NF-25-C-0088], [USPTO:11620444]) ranks #1 alongside incumbent Titan Defense Radar Corp. ([USASpending:W56KGU24D0009], $18.00M, [USPTO:11200888]).",
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["sbir_discovery"],
+          ["uspto_enrichment", "usaspending_enrichment"],
+          ["entity_resolution_and_scoring"],
+          ["hitl_review"],
+          ["deterministic_rescore"],
+          ["synthesizer_agent"],
+          ["citation_verification"],
+          ["dossier_assembler"]
+        ],
+        "expectedVerificationStatus": "VERIFIED",
+        "expectedRetryCount": 0,
+        "expectedDegradedSources": [],
+        "expectedDataSourceTouched": true
+      }
+    },
+    {
+      "id": "whitespace-zero-vendor-build",
+      "name": "White-space zero-vendor defense Capability Area -> skips HITL and emits BUILD Dossier",
+      "prompt": "Evaluate neuromorphic photonic pulse-shaping chips for Space Force orbital relays.",
+      "expectedInScope": true,
+      "expectedVerdict": "BUILD",
+      "expectedTopVendorClassification": null,
+      "expectedTopVendorRationale": null,
+      "requireZeroUnverifiedCitations": true,
+      "skipHitl": false,
+      "scopeFixture": {
+        "capabilityAreaSummary": "Neuromorphic photonic pulse-shaping chips for Space Force orbital relays",
+        "semanticQuery": "neuromorphic photonic pulse-shaping Space Force orbital relay",
+        "keywords": ["neuromorphic", "photonic", "orbital", "relay"],
+        "dodBranches": ["Space Force"],
+        "naicsCodes": ["541715"],
+        "pscCodes": ["AC12"],
+        "inScope": true
+      },
+      "sbirVendors": [],
+      "usptoByVendor": {},
+      "spendByVendor": {},
+      "nonSbirIncumbents": [],
+      "synthesizerDraft": "# GovTech Market-Gap Dossier\n\n## 2. Landscape Verdict\n**Verdict:** BUILD (White-Space Market Gap)\n\nNo matching federal R&D grant recipients or non-SBIR defense incumbents were found in this Capability Area, indicating a greenfield build opportunity.",
+      "expectedTrajectory": {
+        "orderedSteps": [
+          ["intake_agent"],
+          ["sbir_discovery"],
+          ["uspto_enrichment", "usaspending_enrichment"],
+          ["entity_resolution_and_scoring"],
+          ["synthesizer_agent"],
+          ["citation_verification"],
+          ["dossier_assembler"]
+        ],
+        "expectedVerificationStatus": "VERIFIED",
+        "expectedRetryCount": 0,
+        "expectedDegradedSources": [],
+        "expectedDataSourceTouched": true
+      }
     }
   ]
 }

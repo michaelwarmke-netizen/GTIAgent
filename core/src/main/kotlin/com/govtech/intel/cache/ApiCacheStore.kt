@@ -1,5 +1,6 @@
 package com.govtech.intel.cache
 
+import com.govtech.intel.observability.CacheStatsTracker
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -21,6 +22,7 @@ import java.time.Instant
 class ApiCacheStore(
     dbPath: Path,
     private val clock: Clock = Clock.systemUTC(),
+    private val statsTracker: CacheStatsTracker? = null,
 ) : Closeable {
     private val connection: Connection
     private val writeMutex = Mutex()
@@ -60,11 +62,14 @@ class ApiCacheStore(
         requestJson: String,
         noCache: Boolean = false,
     ): String? {
-        if (noCache) return null
+        if (noCache) {
+            statsTracker?.recordCache(source, hit = false)
+            return null
+        }
         val key = computeKey(source, endpoint, requestJson)
         val now = clock.instant()
 
-        return writeMutex.withLock {
+        val result = writeMutex.withLock {
             val sql = "SELECT response_json, expires_at FROM external_api_cache WHERE cache_key = ? AND http_status = 200"
             connection.prepareStatement(sql).use { stmt ->
                 stmt.setString(1, key)
@@ -75,6 +80,16 @@ class ApiCacheStore(
                     rs.getString("response_json")
                 }
             }
+        }
+        statsTracker?.recordCache(source, hit = result != null)
+        return result
+    }
+
+    suspend fun purgeSource(source: String): Int = writeMutex.withLock {
+        val sql = "DELETE FROM external_api_cache WHERE source = ?"
+        connection.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, source)
+            stmt.executeUpdate()
         }
     }
 

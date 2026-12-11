@@ -3,6 +3,8 @@ package com.govtech.intel.agent
 import com.google.adk.kt.agents.Context
 import com.google.adk.kt.agents.ResumabilityConfig
 import com.google.adk.kt.apps.App
+import com.google.adk.kt.tools.BaseTool
+import com.google.adk.kt.tools.ToolContext
 import com.google.adk.kt.types.Content
 import com.google.adk.kt.workflow.JoinNode
 import com.google.adk.kt.workflow.Node
@@ -24,8 +26,8 @@ import com.govtech.intel.dossier.DeterministicFallbackRenderer
 import com.govtech.intel.dossier.DossierAssembler
 import com.govtech.intel.dossier.VerifiedCitationRegistryBuilder
 import com.govtech.intel.embedding.EmbeddingClient
-import com.govtech.intel.embedding.EmbeddingTaskType
 import com.govtech.intel.model.CitationAudit
+import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.IpSummary
 import com.govtech.intel.model.MatchConfidence
 import com.govtech.intel.model.SbirSummary
@@ -37,14 +39,21 @@ import com.govtech.intel.model.SpendSummary
 import com.govtech.intel.model.VendorEvidence
 import com.govtech.intel.model.VerificationStatus
 import com.govtech.intel.model.VerifiedCitationRegistry
+import com.govtech.intel.observability.AuditLogger
+import com.govtech.intel.observability.CacheStats
+import com.govtech.intel.observability.CacheStatsTracker
+import com.govtech.intel.observability.CitationAuditSummary
+import com.govtech.intel.observability.DataCompletenessAudit
+import com.govtech.intel.observability.McpCallSummary
+import com.govtech.intel.observability.NodeCompletionEvent
+import com.govtech.intel.observability.RunAuditRecord
+import com.govtech.intel.observability.TokenUsage
 import com.govtech.intel.resolution.CompanyNameNormalizer
 import com.govtech.intel.scoring.LandscapeScorer
+import com.govtech.intel.security.SecretRedactor
 import com.govtech.intel.storage.SbirSearchPort
 import com.govtech.intel.storage.SbirVendorMatch
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -62,7 +71,15 @@ fun interface SynthesizerLlmPort {
         landscape: ScoredLandscape,
         registry: VerifiedCitationRegistry,
         correctionFeedback: String?,
-    ): String
+    ): DossierSynthesisOutput
+
+    companion object {
+        fun fromMarkdown(
+            block: suspend (ScopeSpec, ScoredLandscape, VerifiedCitationRegistry, String?) -> String,
+        ): SynthesizerLlmPort = SynthesizerLlmPort { scope, landscape, registry, feedback ->
+            DossierSynthesisOutput.fromPlainMarkdown(block(scope, landscape, registry, feedback))
+        }
+    }
 }
 
 data class WorkflowDependencies(
@@ -76,6 +93,10 @@ data class WorkflowDependencies(
     val today: LocalDate = LocalDate.now(),
     val skipHitl: Boolean = false,
     val includeInlineJson: Boolean = false,
+    val auditLogger: AuditLogger? = null,
+    val cacheStatsTracker: CacheStatsTracker? = null,
+    val tokenUsageProvider: () -> TokenUsage = { TokenUsage() },
+    val knownSecrets: Collection<String> = emptyList(),
 )
 
 @Serializable
@@ -106,13 +127,16 @@ object SessionKeys {
     const val HITL_PENDING_PREVIEW = "_hitl_pending_preview"
     const val SYNTH_ATTEMPTS = "_synth_attempts"
     const val SYNTH_DRAFT = "_synth_draft"
+    const val SYNTH_PROJECTION = "_synth_projection"
     const val SYNTH_FEEDBACK = "_synth_feedback"
     const val REJECTED_BY_ATTEMPT = "_rejected_by_attempt"
     const val CITATION_AUDIT = "_citation_audit"
+    const val NODE_LATENCIES = "_node_latencies"
+    const val MCP_CALLS = "_mcp_calls"
 }
 
 object GovTechWorkflowFactory {
-    private const val MAX_PROMPT_CHARS = 20_000
+    const val MAX_PROMPT_CHARS = 20_000
     private const val MAX_HITL_ITERATIONS = 5
     private const val MAX_SYNTH_ATTEMPTS = 3
 
@@ -129,18 +153,28 @@ object GovTechWorkflowFactory {
         )
 
     fun create(deps: WorkflowDependencies): Workflow {
+        val localTools = GovTechLocalTools(
+            sbirSearch = deps.sbirSearch,
+            embeddingClient = deps.embeddingClient,
+            usaSpendingLookup = deps.usaSpendingLookup,
+            today = deps.today,
+            knownSecrets = deps.knownSecrets,
+        )
+        val registeredToolsByName: Map<String, BaseTool> = localTools.generatedTools().associateBy { it.name }
+        val errorCallback = GovTechToolErrorCallback(deps.knownSecrets)
+
         val intakeNode = buildIntakeNode(deps)
-        val refusalNode = buildRefusalNode()
-        val sbirDiscoveryNode = buildSbirDiscoveryNode(deps)
+        val refusalNode = buildRefusalNode(deps)
+        val sbirDiscoveryNode = buildSbirDiscoveryNode(deps, registeredToolsByName.getValue(GovTechLocalTools.TOOL_SEARCH_SBIR), errorCallback)
         val usptoEnrichmentNode = buildUsptoEnrichmentNode(deps)
-        val usaSpendingEnrichmentNode = buildUsaSpendingEnrichmentNode(deps)
+        val usaSpendingEnrichmentNode = buildUsaSpendingEnrichmentNode(deps, registeredToolsByName.getValue(GovTechLocalTools.TOOL_LOOKUP_USASPENDING), errorCallback)
         val enrichmentJoin = JoinNode("enrichment_join")
-        val scoringNode = buildScoringNode(deps)
+        val scoringNode = buildScoringNode(deps, registeredToolsByName.getValue(GovTechLocalTools.TOOL_SCORE_LANDSCAPE), errorCallback)
         val hitlReviewNode = buildHitlReviewNode(deps)
-        val rescoreNode = buildRescoreNode()
+        val rescoreNode = buildRescoreNode(deps)
         val synthesizerNode = buildSynthesizerNode(deps)
-        val citationVerificationNode = buildCitationVerificationNode()
-        val fallbackRendererNode = buildFallbackRendererNode()
+        val citationVerificationNode = buildCitationVerificationNode(deps)
+        val fallbackRendererNode = buildFallbackRendererNode(deps)
         val dossierAssemblerNode = buildDossierAssemblerNode(deps)
 
         return workflow("govtech-market-gap") {
@@ -169,40 +203,80 @@ object GovTechWorkflowFactory {
 
     private fun buildIntakeNode(deps: WorkflowDependencies): Node =
         node<Any?, ScopeSpec>("intake_agent") { context, _ ->
-            val rawPrompt = context.userContent?.text().orEmpty().take(MAX_PROMPT_CHARS)
-            context.updateState(SessionKeys.USER_PROMPT, rawPrompt)
+            timedNode(context, "intake_agent", deps.auditLogger) {
+                val rawPrompt = context.userContent?.text().orEmpty().take(MAX_PROMPT_CHARS)
+                context.updateState(SessionKeys.USER_PROMPT, rawPrompt)
 
-            val spec = deps.intakeLlm.scope(rawPrompt)
-            context.updateState(SessionKeys.SCOPE_SPEC, json.encodeToString(spec))
+                val spec = deps.intakeLlm.scope(rawPrompt)
+                context.updateState(SessionKeys.SCOPE_SPEC, json.encodeToString(spec))
 
-            context.routes = if (spec.inScope) {
-                listOf(Route.Tag("in_scope"))
-            } else {
-                listOf(Route.Tag("out_of_scope"))
+                context.routes = if (spec.inScope) {
+                    listOf(Route.Tag("in_scope"))
+                } else {
+                    listOf(Route.Tag("out_of_scope"))
+                }
+                spec
             }
-            spec
         }
 
-    private fun buildRefusalNode(): Node =
-        node<ScopeSpec, String>("refusal_node") { _, spec ->
-            val reason = spec.rejectionReason ?: "Request is outside the DoD / GovTech market-gap intelligence scope."
-            val message = "Request declined: $reason"
-            emit(Content.fromText("model", message))
-            message
+    private fun buildRefusalNode(deps: WorkflowDependencies): Node =
+        node<ScopeSpec, String>("refusal_node") { context, spec ->
+            timedNode(context, "refusal_node", deps.auditLogger) {
+                val rawPrompt = context.state[SessionKeys.USER_PROMPT]?.toString().orEmpty()
+                val reason = spec.rejectionReason ?: "Request is outside the DoD / GovTech market-gap intelligence scope."
+                val traceId = context.invocationId
+                val sessionId = context.session.key.id ?: "unknown"
+
+                deps.auditLogger?.logSecurityRefusal(
+                    traceId = traceId,
+                    sessionId = sessionId,
+                    rawPrompt = rawPrompt,
+                    rejectionReason = reason,
+                )
+                deps.auditLogger?.logRunAudit(
+                    RunAuditRecord(
+                        sessionId = sessionId,
+                        traceId = traceId,
+                        scopeSpecHash = SecretRedactor.sha256Hex(json.encodeToString(spec)),
+                        capabilityAreaSummary = spec.capabilityAreaSummary,
+                        inScope = false,
+                        rejectionReason = reason,
+                        cacheStats = deps.cacheStatsTracker?.snapshot() ?: CacheStats(),
+                        nodeLatenciesMs = readNodeLatencies(context),
+                        tokenUsage = deps.tokenUsageProvider(),
+                    ),
+                )
+
+                val message = "Request declined: $reason"
+                emit(Content.fromText("model", message))
+                message
+            }
         }
 
-    private fun buildSbirDiscoveryNode(deps: WorkflowDependencies): Node =
+    private fun buildSbirDiscoveryNode(
+        deps: WorkflowDependencies,
+        searchTool: BaseTool,
+        errorCallback: GovTechToolErrorCallback,
+    ): Node =
         node<ScopeSpec, SbirIntel>("sbir_discovery") { context, spec ->
-            val queryVector = runCatching {
-                deps.embeddingClient
-                    ?.embedBatch(listOf(spec.semanticQuery.ifBlank { spec.capabilityAreaSummary }), EmbeddingTaskType.RETRIEVAL_QUERY)
-                    ?.firstOrNull()
-            }.getOrNull()
+            timedNode(context, "sbir_discovery", deps.auditLogger) {
+                val response = DeterministicToolExecutor.execute(
+                    context = context,
+                    tool = searchTool,
+                    args = mapOf(
+                        "scopeJson" to json.encodeToString(spec),
+                        "limit" to 20,
+                    ),
+                    onToolError = errorCallback,
+                )
+                val intel = response["result"]?.toString()?.let {
+                    runCatching { json.decodeFromString<SbirIntel>(it) }.getOrNull()
+                } ?: SbirIntel(emptyList())
 
-            val matches = deps.sbirSearch.searchVendors(spec, queryVector, limit = 20)
-            val intel = SbirIntel(vendors = matches)
-            context.updateState(SessionKeys.SBIR_INTEL, json.encodeToString(intel))
-            intel
+                deps.cacheStatsTracker?.recordSbir(hit = intel.vendors.isNotEmpty())
+                context.updateState(SessionKeys.SBIR_INTEL, json.encodeToString(intel))
+                intel
+            }
         }
 
     private fun buildUsptoEnrichmentNode(deps: WorkflowDependencies): Node =
@@ -210,145 +284,146 @@ object GovTechWorkflowFactory {
             name = "uspto_enrichment",
             config = NodeConfig(timeout = 60.seconds),
         ) { context, sbirIntel ->
-            val results = linkedMapOf<String, UsptoLookupResult>()
-            for (vendor in sbirIntel.vendors) {
-                val normalized = CompanyNameNormalizer.normalize(vendor.canonicalName)
-                val lookup = runCatching {
-                    deps.usptoLookup.lookupVendor(normalized.legalName, normalized.dbaAlias)
-                }.onFailure { if (it is CancellationException) throw it }.getOrElse {
-                    UsptoLookupResult(
-                        ipSummary = IpSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED),
-                        citations = emptyList(),
-                    )
+            timedNode(context, "uspto_enrichment", deps.auditLogger) {
+                val results = linkedMapOf<String, UsptoLookupResult>()
+                val mcpCalls = mutableListOf<McpCallSummary>()
+                for (vendor in sbirIntel.vendors) {
+                    val normalized = CompanyNameNormalizer.normalize(vendor.canonicalName)
+                    val lookup = lookupUsptoForVendor(deps.usptoLookup, normalized.legalName, normalized.dbaAlias, context, mcpCalls)
+                    results[vendor.vendorKey] = lookup
                 }
-                results[vendor.vendorKey] = lookup
+                if (mcpCalls.isNotEmpty()) {
+                    appendMcpCalls(context, mcpCalls)
+                }
+                val intel = IpIntel(byVendorKey = results)
+                context.updateState(SessionKeys.IP_INTEL, json.encodeToString(intel))
+                intel
             }
-            val intel = IpIntel(byVendorKey = results)
-            context.updateState(SessionKeys.IP_INTEL, json.encodeToString(intel))
-            intel
         }
 
-    private fun buildUsaSpendingEnrichmentNode(deps: WorkflowDependencies): Node =
+    private fun buildUsaSpendingEnrichmentNode(
+        deps: WorkflowDependencies,
+        usaSpendingTool: BaseTool,
+        errorCallback: GovTechToolErrorCallback,
+    ): Node =
         node<SbirIntel, SpendIntel>(
             name = "usaspending_enrichment",
             config = NodeConfig(timeout = 60.seconds),
         ) { context, sbirIntel ->
-            val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
-            val normalizedByKey = sbirIntel.vendors.associate { it.vendorKey to CompanyNameNormalizer.normalize(it.canonicalName) }
-            val sbirNormalizedNames = normalizedByKey.values.map { it.legalName }.toSet()
+            timedNode(context, "usaspending_enrichment", deps.auditLogger) {
+                val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
+                val response = DeterministicToolExecutor.execute(
+                    context = context,
+                    tool = usaSpendingTool,
+                    args = mapOf(
+                        "scopeJson" to json.encodeToString(scope),
+                        "sbirIntelJson" to json.encodeToString(sbirIntel),
+                        "incumbentLimit" to 5,
+                    ),
+                    onToolError = errorCallback,
+                )
+                val intel = response["result"]?.toString()?.let {
+                    runCatching { json.decodeFromString<SpendIntel>(it) }.getOrNull()
+                } ?: SpendIntel(emptyMap(), emptyList())
 
-            val (vendorEntries, incumbents) = coroutineScope {
-                val vendorJobs = sbirIntel.vendors.map { vendor ->
-                    async {
-                        val normalized = normalizedByKey.getValue(vendor.vendorKey)
-                        val knownContracts = vendor.citations.map { it.identifier }.toSet()
-                        val lookup = runCatching {
-                            deps.usaSpendingLookup.lookupVendor(
-                                dunsClean = vendor.dunsClean,
-                                normalizedName = normalized.legalName,
-                                dbaAlias = normalized.dbaAlias,
-                                knownSbirContracts = knownContracts,
-                            )
-                        }.onFailure { if (it is CancellationException) throw it }.getOrElse {
-                            UsaSpendingLookupResult(
-                                canonicalUei = null,
-                                spendSummary = SpendSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED),
-                                citations = emptyList(),
-                            )
-                        }
-                        vendor.vendorKey to lookup
-                    }
-                }
-                val incumbentsJob = async {
-                    runCatching {
-                        deps.usaSpendingLookup.searchNonSbirIncumbents(scope, sbirNormalizedNames, limit = 5)
-                    }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList() }
-                }
-                vendorJobs.awaitAll() to incumbentsJob.await()
+                context.updateState(SessionKeys.SPEND_INTEL, json.encodeToString(intel))
+                intel
             }
-
-            val results = linkedMapOf<String, UsaSpendingLookupResult>()
-            vendorEntries.forEach { (key, value) -> results[key] = value }
-
-            val intel = SpendIntel(byVendorKey = results, nonSbirIncumbents = incumbents)
-            context.updateState(SessionKeys.SPEND_INTEL, json.encodeToString(intel))
-            intel
         }
 
-    private fun buildScoringNode(deps: WorkflowDependencies): Node =
+    private fun buildScoringNode(
+        deps: WorkflowDependencies,
+        scoreTool: BaseTool,
+        errorCallback: GovTechToolErrorCallback,
+    ): Node =
         node<Any?, ScoredLandscape>("entity_resolution_and_scoring") { context, _ ->
-            val sbirIntel = readJsonState<SbirIntel>(context, SessionKeys.SBIR_INTEL)
-            val ipIntel = readJsonState<IpIntel>(context, SessionKeys.IP_INTEL)
-            val spendIntel = readJsonState<SpendIntel>(context, SessionKeys.SPEND_INTEL)
-            val userPrompt = context.state[SessionKeys.USER_PROMPT]?.toString().orEmpty()
+            timedNode(context, "entity_resolution_and_scoring", deps.auditLogger) {
+                val sbirIntel = readJsonState<SbirIntel>(context, SessionKeys.SBIR_INTEL)
+                val ipIntel = readJsonState<IpIntel>(context, SessionKeys.IP_INTEL)
+                val spendIntel = readJsonState<SpendIntel>(context, SessionKeys.SPEND_INTEL)
+                val userPrompt = context.state[SessionKeys.USER_PROMPT]?.toString().orEmpty()
 
-            val evidences = mutableListOf<VendorEvidence>()
-            for (vendor in sbirIntel.vendors) {
-                val ip = ipIntel.byVendorKey[vendor.vendorKey]
-                    ?: UsptoLookupResult(IpSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED), emptyList())
-                val spend = spendIntel.byVendorKey[vendor.vendorKey]
-                    ?: UsaSpendingLookupResult(null, SpendSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED), emptyList())
+                val evidences = mutableListOf<VendorEvidence>()
+                for (vendor in sbirIntel.vendors) {
+                    val ip = ipIntel.byVendorKey[vendor.vendorKey]
+                        ?: UsptoLookupResult(IpSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED), emptyList())
+                    val spend = spendIntel.byVendorKey[vendor.vendorKey]
+                        ?: UsaSpendingLookupResult(null, SpendSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED), emptyList())
 
-                evidences.add(
-                    VendorEvidence(
-                        vendorId = vendor.vendorKey,
-                        canonicalName = vendor.canonicalName,
-                        aliases = vendor.aliases,
-                        duns = vendor.dunsClean,
-                        uei = spend.canonicalUei,
-                        isNonSbirIncumbent = false,
-                        sbirSummary = vendor.toSbirSummary(),
-                        ipSummary = ip.ipSummary,
-                        spendSummary = spend.spendSummary,
-                        citations = (vendor.citations + ip.citations + spend.citations).distinctBy { "${it.source}:${it.identifier}" },
-                    ),
-                )
-            }
-
-            // Post-join USPTO lookup for up to 5 non-SBIR incumbents so BUY / INTEGRATE applies uniformly
-            val updatedIpMap = ipIntel.byVendorKey.toMutableMap()
-            for (incumbent in spendIntel.nonSbirIncumbents) {
-                val ip = runCatching {
-                    deps.usptoLookup.lookupVendor(incumbent.normalizedName, null)
-                }.getOrElse {
-                    UsptoLookupResult(IpSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED), emptyList())
+                    evidences.add(
+                        VendorEvidence(
+                            vendorId = vendor.vendorKey,
+                            canonicalName = vendor.canonicalName,
+                            aliases = vendor.aliases,
+                            duns = vendor.dunsClean,
+                            uei = spend.canonicalUei,
+                            isNonSbirIncumbent = false,
+                            sbirSummary = vendor.toSbirSummary(),
+                            ipSummary = ip.ipSummary,
+                            spendSummary = spend.spendSummary,
+                            citations = (vendor.citations + ip.citations + spend.citations).distinctBy { "${it.source}:${it.identifier}" },
+                        ),
+                    )
                 }
-                updatedIpMap[incumbent.vendorId] = ip
-                evidences.add(
-                    VendorEvidence(
-                        vendorId = incumbent.vendorId,
-                        canonicalName = incumbent.canonicalName,
-                        aliases = listOf(incumbent.normalizedName),
-                        duns = null,
-                        uei = incumbent.uei,
-                        isNonSbirIncumbent = true,
-                        sbirSummary = SbirSummary(totalSbirAwards = 0, phase1Count = 0, phase2Count = 0, totalSbirDollars = 0.0),
-                        ipSummary = ip.ipSummary,
-                        spendSummary = incumbent.spendSummary,
-                        citations = (incumbent.citations + ip.citations).distinctBy { "${it.source}:${it.identifier}" },
+
+                // Post-join USPTO lookup for up to 5 non-SBIR incumbents so BUY / INTEGRATE applies uniformly
+                val updatedIpMap = ipIntel.byVendorKey.toMutableMap()
+                val incumbentMcpCalls = mutableListOf<McpCallSummary>()
+                for (incumbent in spendIntel.nonSbirIncumbents) {
+                    val ip = lookupUsptoForVendor(deps.usptoLookup, incumbent.normalizedName, null, context, incumbentMcpCalls)
+                    updatedIpMap[incumbent.vendorId] = ip
+                    evidences.add(
+                        VendorEvidence(
+                            vendorId = incumbent.vendorId,
+                            canonicalName = incumbent.canonicalName,
+                            aliases = listOf(incumbent.normalizedName),
+                            duns = null,
+                            uei = incumbent.uei,
+                            isNonSbirIncumbent = true,
+                            sbirSummary = SbirSummary(totalSbirAwards = 0, phase1Count = 0, phase2Count = 0, totalSbirDollars = 0.0),
+                            ipSummary = ip.ipSummary,
+                            spendSummary = incumbent.spendSummary,
+                            citations = (incumbent.citations + ip.citations).distinctBy { "${it.source}:${it.identifier}" },
+                        ),
+                    )
+                }
+                if (incumbentMcpCalls.isNotEmpty()) {
+                    appendMcpCalls(context, incumbentMcpCalls)
+                }
+                context.updateState(SessionKeys.IP_INTEL, json.encodeToString(IpIntel(updatedIpMap)))
+
+                val weights = ScoringWeights.DEFAULT
+                val scoreResponse = DeterministicToolExecutor.execute(
+                    context = context,
+                    tool = scoreTool,
+                    args = mapOf(
+                        "evidencesJson" to json.encodeToString(evidences),
+                        "weightsJson" to json.encodeToString(weights),
+                        "hitlIterations" to 0,
                     ),
+                    onToolError = errorCallback,
                 )
+                val landscape = scoreResponse["result"]?.toString()?.let {
+                    runCatching { json.decodeFromString<ScoredLandscape>(it) }.getOrNull()
+                } ?: LandscapeScorer.score(evidences, weights, deps.today, hitlIterations = 0)
+
+                val registry = VerifiedCitationRegistryBuilder.build(landscape, userPrompt)
+
+                context.updateState(SessionKeys.SCORING_WEIGHTS, json.encodeToString(weights))
+                context.updateState(SessionKeys.SCORED_LANDSCAPE, json.encodeToString(landscape))
+                context.updateState(SessionKeys.VERIFIED_CITATIONS, json.encodeToString(registry))
+                context.updateState(SessionKeys.HITL_ITERATIONS, 0)
+                context.updateState(SessionKeys.HITL_PENDING_PREVIEW, false)
+                context.updateState(SessionKeys.SYNTH_ATTEMPTS, 0)
+                context.updateState(SessionKeys.REJECTED_BY_ATTEMPT, json.encodeToString(emptyList<List<String>>()))
+
+                context.routes = if (deps.skipHitl || landscape.vendors.isEmpty()) {
+                    listOf(Route.Tag("skip_hitl"))
+                } else {
+                    listOf(Route.Tag("hitl"))
+                }
+                landscape
             }
-            context.updateState(SessionKeys.IP_INTEL, json.encodeToString(IpIntel(updatedIpMap)))
-
-            val weights = ScoringWeights.DEFAULT
-            val landscape = LandscapeScorer.score(evidences, weights, deps.today, hitlIterations = 0)
-            val registry = VerifiedCitationRegistryBuilder.build(landscape, userPrompt)
-
-            context.updateState(SessionKeys.SCORING_WEIGHTS, json.encodeToString(weights))
-            context.updateState(SessionKeys.SCORED_LANDSCAPE, json.encodeToString(landscape))
-            context.updateState(SessionKeys.VERIFIED_CITATIONS, json.encodeToString(registry))
-            context.updateState(SessionKeys.HITL_ITERATIONS, 0)
-            context.updateState(SessionKeys.HITL_PENDING_PREVIEW, false)
-            context.updateState(SessionKeys.SYNTH_ATTEMPTS, 0)
-            context.updateState(SessionKeys.REJECTED_BY_ATTEMPT, json.encodeToString(emptyList<List<String>>()))
-
-            context.routes = if (deps.skipHitl || landscape.vendors.isEmpty()) {
-                listOf(Route.Tag("skip_hitl"))
-            } else {
-                listOf(Route.Tag("hitl"))
-            }
-            landscape
         }
 
     private fun buildHitlReviewNode(deps: WorkflowDependencies): Node =
@@ -412,117 +487,249 @@ object GovTechWorkflowFactory {
         else -> resumedValue?.toString().orEmpty()
     }
 
-    private fun buildRescoreNode(): Node =
+    private fun buildRescoreNode(deps: WorkflowDependencies): Node =
         node<Any?, ScoredLandscape>("deterministic_rescore") { context, _ ->
-            val current = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
-            val newWeights = readJsonState<ScoringWeights>(context, SessionKeys.SCORING_WEIGHTS)
-            val iterations = (context.state[SessionKeys.HITL_ITERATIONS] as? Number)?.toInt() ?: (current.hitlIterations + 1)
+            timedNode(context, "deterministic_rescore", deps.auditLogger) {
+                val current = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
+                val newWeights = readJsonState<ScoringWeights>(context, SessionKeys.SCORING_WEIGHTS)
+                val iterations = (context.state[SessionKeys.HITL_ITERATIONS] as? Number)?.toInt() ?: (current.hitlIterations + 1)
 
-            val reranked = LandscapeScorer.rerank(current, newWeights, hitlIterations = iterations)
-            context.updateState(SessionKeys.SCORED_LANDSCAPE, json.encodeToString(reranked))
-            reranked
+                val reranked = LandscapeScorer.rerank(current, newWeights, hitlIterations = iterations)
+                context.updateState(SessionKeys.SCORED_LANDSCAPE, json.encodeToString(reranked))
+                reranked
+            }
         }
 
     private fun buildSynthesizerNode(deps: WorkflowDependencies): Node =
-        node<Any?, String>("synthesizer_agent") { context, _ ->
-            val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
-            val landscape = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
-            val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
-            val feedback = context.state[SessionKeys.SYNTH_FEEDBACK]?.toString()?.takeIf { it.isNotBlank() }
+        node<Any?, DossierSynthesisOutput>("synthesizer_agent") { context, _ ->
+            timedNode(context, "synthesizer_agent", deps.auditLogger) {
+                val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
+                val landscape = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
+                val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
+                val feedback = context.state[SessionKeys.SYNTH_FEEDBACK]?.toString()?.takeIf { it.isNotBlank() }
 
-            val draft = deps.synthesizerLlm.synthesize(scope, landscape, registry, feedback)
-            context.updateState(SessionKeys.SYNTH_DRAFT, draft)
-            draft
+                val synthesis = deps.synthesizerLlm.synthesize(scope, landscape, registry, feedback)
+                context.updateState(SessionKeys.SYNTH_PROJECTION, json.encodeToString(synthesis))
+                context.updateState(SessionKeys.SYNTH_DRAFT, synthesis.fullMarkdownNarrative)
+                synthesis
+            }
         }
 
-    private fun buildCitationVerificationNode(): Node =
-        node<String, String>("citation_verification") { context, draft ->
-            val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
-            val attempt = ((context.state[SessionKeys.SYNTH_ATTEMPTS] as? Number)?.toInt() ?: 0) + 1
-            context.updateState(SessionKeys.SYNTH_ATTEMPTS, attempt)
+    private fun buildCitationVerificationNode(deps: WorkflowDependencies): Node =
+        node<DossierSynthesisOutput, String>("citation_verification") { context, synthesis ->
+            timedNode(context, "citation_verification", deps.auditLogger) {
+                val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
+                val attempt = ((context.state[SessionKeys.SYNTH_ATTEMPTS] as? Number)?.toInt() ?: 0) + 1
+                context.updateState(SessionKeys.SYNTH_ATTEMPTS, attempt)
 
-            val rejectedHistory = readJsonState<List<List<String>>>(context, SessionKeys.REJECTED_BY_ATTEMPT).toMutableList()
-            val result = CitationVerifier.verify(draft, registry)
+                val rejectedHistory = readJsonState<List<List<String>>>(context, SessionKeys.REJECTED_BY_ATTEMPT).toMutableList()
 
-            if (result.passed) {
-                val status = if (attempt == 1) VerificationStatus.VERIFIED else VerificationStatus.VERIFIED_AFTER_RETRY
-                val audit = CitationAudit(
-                    verificationStatus = status,
+                // Verify every prose field in the schema-enforced DossierSynthesisOutput projection
+                val offendingAcrossFields = linkedSetOf<String>()
+                for (proseField in synthesis.allProseFields()) {
+                    if (proseField.isBlank()) continue
+                    val check = CitationVerifier.verify(proseField, registry)
+                    if (!check.passed) {
+                        offendingAcrossFields.addAll(check.offendingTokens)
+                    }
+                }
+                val primaryResult = CitationVerifier.verify(synthesis.fullMarkdownNarrative, registry)
+
+                if (offendingAcrossFields.isEmpty()) {
+                    val status = if (attempt == 1) VerificationStatus.VERIFIED else VerificationStatus.VERIFIED_AFTER_RETRY
+                    val audit = CitationAudit(
+                        verificationStatus = status,
+                        attempts = attempt,
+                        verifiedIdentifierCount = primaryResult.verifiedIdentifierCount,
+                        verifiedDollarCount = primaryResult.verifiedDollarCount,
+                        rejectedTokensByAttempt = rejectedHistory,
+                    )
+                    context.updateState(SessionKeys.CITATION_AUDIT, json.encodeToString(audit))
+                    context.routes = listOf(Route.Tag("verified"))
+                    return@timedNode synthesis.fullMarkdownNarrative
+                }
+
+                val offending = offendingAcrossFields.toList()
+                rejectedHistory.add(offending)
+                context.updateState(SessionKeys.REJECTED_BY_ATTEMPT, json.encodeToString(rejectedHistory))
+
+                if (attempt < MAX_SYNTH_ATTEMPTS) {
+                    context.updateState(SessionKeys.SYNTH_FEEDBACK, buildCorrectionFeedback(offending, registry))
+                    context.routes = listOf(Route.Tag("retry"))
+                    return@timedNode synthesis.fullMarkdownNarrative
+                }
+
+                val fallbackAudit = CitationAudit(
+                    verificationStatus = VerificationStatus.FALLBACK_TEMPLATE,
                     attempts = attempt,
-                    verifiedIdentifierCount = result.verifiedIdentifierCount,
-                    verifiedDollarCount = result.verifiedDollarCount,
+                    verifiedIdentifierCount = 0,
+                    verifiedDollarCount = 0,
                     rejectedTokensByAttempt = rejectedHistory,
                 )
-                context.updateState(SessionKeys.CITATION_AUDIT, json.encodeToString(audit))
-                context.routes = listOf(Route.Tag("verified"))
-                return@node draft
+                context.updateState(SessionKeys.CITATION_AUDIT, json.encodeToString(fallbackAudit))
+                context.routes = listOf(Route.Tag("fallback"))
+                synthesis.fullMarkdownNarrative
             }
-
-            rejectedHistory.add(result.offendingTokens)
-            context.updateState(SessionKeys.REJECTED_BY_ATTEMPT, json.encodeToString(rejectedHistory))
-
-            if (attempt < MAX_SYNTH_ATTEMPTS) {
-                context.updateState(SessionKeys.SYNTH_FEEDBACK, buildCorrectionFeedback(result.offendingTokens, registry))
-                context.routes = listOf(Route.Tag("retry"))
-                return@node draft
-            }
-
-            val fallbackAudit = CitationAudit(
-                verificationStatus = VerificationStatus.FALLBACK_TEMPLATE,
-                attempts = attempt,
-                verifiedIdentifierCount = 0,
-                verifiedDollarCount = 0,
-                rejectedTokensByAttempt = rejectedHistory,
-            )
-            context.updateState(SessionKeys.CITATION_AUDIT, json.encodeToString(fallbackAudit))
-            context.routes = listOf(Route.Tag("fallback"))
-            draft
         }
 
-    private fun buildFallbackRendererNode(): Node =
+    private fun buildFallbackRendererNode(deps: WorkflowDependencies): Node =
         node<String, String>("deterministic_fallback_renderer") { context, _ ->
-            val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
-            val landscape = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
-            val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
+            timedNode(context, "deterministic_fallback_renderer", deps.auditLogger) {
+                val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
+                val landscape = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
+                val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
 
-            val rendered = DeterministicFallbackRenderer.render(
-                scope = scope,
-                landscape = landscape,
-                registry = registry,
-                isGuardrailFallback = true,
-            )
-            val verification = CitationVerifier.verify(rendered, registry)
-            val existingAudit = readJsonState<CitationAudit>(context, SessionKeys.CITATION_AUDIT)
-            context.updateState(
-                SessionKeys.CITATION_AUDIT,
-                json.encodeToString(
-                    existingAudit.copy(
-                        verifiedIdentifierCount = verification.verifiedIdentifierCount,
-                        verifiedDollarCount = verification.verifiedDollarCount,
+                val rendered = DeterministicFallbackRenderer.render(
+                    scope = scope,
+                    landscape = landscape,
+                    registry = registry,
+                    isGuardrailFallback = true,
+                )
+                val verification = CitationVerifier.verify(rendered, registry)
+                val existingAudit = readJsonState<CitationAudit>(context, SessionKeys.CITATION_AUDIT)
+                context.updateState(
+                    SessionKeys.CITATION_AUDIT,
+                    json.encodeToString(
+                        existingAudit.copy(
+                            verifiedIdentifierCount = verification.verifiedIdentifierCount,
+                            verifiedDollarCount = verification.verifiedDollarCount,
+                        ),
                     ),
-                ),
-            )
-            context.updateState(SessionKeys.SYNTH_DRAFT, rendered)
-            rendered
+                )
+                context.updateState(SessionKeys.SYNTH_PROJECTION, "")
+                context.updateState(SessionKeys.SYNTH_DRAFT, rendered)
+                rendered
+            }
         }
 
     private fun buildDossierAssemblerNode(deps: WorkflowDependencies): Node =
         node<String, String>("dossier_assembler") { context, markdown ->
-            val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
-            val landscape = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
-            val audit = readJsonState<CitationAudit>(context, SessionKeys.CITATION_AUDIT)
+            timedNode(context, "dossier_assembler", deps.auditLogger) {
+                val scope = readJsonState<ScopeSpec>(context, SessionKeys.SCOPE_SPEC)
+                val landscape = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
+                val audit = readJsonState<CitationAudit>(context, SessionKeys.CITATION_AUDIT)
+                val projection = context.state[SessionKeys.SYNTH_PROJECTION]?.toString()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { json.decodeFromString<DossierSynthesisOutput>(it) }.getOrNull() }
 
-            val assembled = DossierAssembler.assemble(
-                scope = scope,
-                landscape = landscape,
-                citationAudit = audit,
-                markdownNarrative = markdown,
-                includeInlineJson = deps.includeInlineJson,
-            )
-            context.updateState(SessionKeys.DOSSIER_JSON, assembled.dossierJson)
-            emit(Content.fromText("model", assembled.chatOutput))
-            assembled.chatOutput
+                val assembled = DossierAssembler.assemble(
+                    scope = scope,
+                    landscape = landscape,
+                    citationAudit = audit,
+                    markdownNarrative = markdown,
+                    includeInlineJson = deps.includeInlineJson,
+                    synthesisProjection = projection,
+                )
+                context.updateState(SessionKeys.DOSSIER_JSON, assembled.dossierJson)
+
+                emitRunAudit(context, deps, scope, landscape, audit)
+                emit(Content.fromText("model", assembled.chatOutput))
+                assembled.chatOutput
+            }
         }
+
+    private suspend fun lookupUsptoForVendor(
+        usptoLookup: UsptoLookupPort,
+        normalizedName: String,
+        dbaAlias: String?,
+        context: Context,
+        mcpCalls: MutableList<McpCallSummary>,
+    ): UsptoLookupResult {
+        if (usptoLookup is McpPatentClient) {
+            val outcome = usptoLookup.lookupVendorDetailed(
+                normalizedName = normalizedName,
+                dbaAlias = dbaAlias,
+                toolContext = ToolContext(context.invocationContext),
+            )
+            mcpCalls.add(outcome.summary)
+            return outcome.result
+        }
+        return runCatching {
+            usptoLookup.lookupVendor(normalizedName, dbaAlias)
+        }.onFailure { if (it is CancellationException) throw it }.getOrElse {
+            UsptoLookupResult(
+                ipSummary = IpSummary(sourceStatus = SourceStatus.SOURCE_UNAVAILABLE, matchConfidence = MatchConfidence.UNRESOLVED),
+                citations = emptyList(),
+            )
+        }
+    }
+
+    private suspend inline fun <T> timedNode(
+        context: Context,
+        nodeName: String,
+        auditLogger: AuditLogger?,
+        block: suspend () -> T,
+    ): T {
+        val startNanos = System.nanoTime()
+        return try {
+            block()
+        } finally {
+            val latencyMs = (System.nanoTime() - startNanos) / 1_000_000
+            val latencies = readNodeLatencies(context).toMutableMap()
+            latencies[nodeName] = (latencies[nodeName] ?: 0L) + latencyMs
+            context.updateState(SessionKeys.NODE_LATENCIES, json.encodeToString(latencies))
+            auditLogger?.logNodeCompletion(
+                NodeCompletionEvent(
+                    traceId = context.invocationId,
+                    sessionId = context.session.key.id ?: "unknown",
+                    nodeName = nodeName,
+                    latencyMs = latencyMs,
+                ),
+            )
+        }
+    }
+
+    private fun emitRunAudit(
+        context: Context,
+        deps: WorkflowDependencies,
+        scope: ScopeSpec,
+        landscape: ScoredLandscape,
+        audit: CitationAudit,
+    ) {
+        val logger = deps.auditLogger ?: return
+        val dc = landscape.dataCompletenessSummary
+        logger.logRunAudit(
+            RunAuditRecord(
+                sessionId = context.session.key.id ?: "unknown",
+                traceId = context.invocationId,
+                scopeSpecHash = SecretRedactor.sha256Hex(json.encodeToString(scope)),
+                capabilityAreaSummary = scope.capabilityAreaSummary,
+                inScope = true,
+                cacheStats = deps.cacheStatsTracker?.snapshot() ?: CacheStats(),
+                nodeLatenciesMs = readNodeLatencies(context),
+                tokenUsage = deps.tokenUsageProvider(),
+                hitlIterations = landscape.hitlIterations,
+                appliedWeights = landscape.appliedWeights,
+                citationAudit = CitationAuditSummary(
+                    verificationStatus = audit.verificationStatus,
+                    retryCount = (audit.attempts - 1).coerceAtLeast(0),
+                    rejectedTokens = audit.rejectedTokensByAttempt.flatten(),
+                ),
+                dataCompleteness = DataCompletenessAudit(
+                    overallStatus = dc.overallStatus,
+                    usptoStatus = dc.usptoStatus,
+                    usaSpendingStatus = dc.usaSpendingStatus,
+                    affectedVendorCount = dc.affectedVendorCount,
+                ),
+                mcpCallSummary = readMcpCalls(context),
+            ),
+        )
+    }
+
+    private fun readNodeLatencies(context: Context): Map<String, Long> =
+        context.state[SessionKeys.NODE_LATENCIES]?.toString()
+            ?.let { runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull() }
+            ?: emptyMap()
+
+    private fun readMcpCalls(context: Context): List<McpCallSummary> =
+        context.state[SessionKeys.MCP_CALLS]?.toString()
+            ?.let { runCatching { json.decodeFromString<List<McpCallSummary>>(it) }.getOrNull() }
+            ?: emptyList()
+
+    private fun appendMcpCalls(context: Context, newCalls: List<McpCallSummary>) {
+        val merged = readMcpCalls(context) + newCalls
+        context.updateState(SessionKeys.MCP_CALLS, json.encodeToString(merged))
+    }
 
     private fun renderHitlPreview(landscape: ScoredLandscape, iteration: Int): String {
         val w = landscape.appliedWeights

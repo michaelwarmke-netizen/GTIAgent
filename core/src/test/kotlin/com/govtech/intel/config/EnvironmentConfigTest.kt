@@ -31,6 +31,7 @@ class EnvironmentConfigTest {
         assertEquals("gemini-3.5-flash-lite", config.synthModel)
         assertEquals(Path.of("data/sbir_intel.duckdb"), config.sbirDbPath)
         assertEquals(Path.of("data/api_cache.duckdb"), config.apiCacheDbPath)
+        assertEquals(Path.of("data/mcp_api_cache.duckdb"), config.mcpApiCacheDbPath)
         assertFalse(config.noCache)
         assertFalse(config.skipHitl)
         assertFalse(config.includeInlineJson)
@@ -47,12 +48,14 @@ class EnvironmentConfigTest {
                 "GEMINI_API_KEY" to "from-env",
                 "GTI_INTAKE_MODEL" to "gemini-3.5-flash",
                 "GTI_SYNTH_MODEL" to "gemini-3.5-pro",
+                "GTI_MCP_API_CACHE_DB_PATH" to "/tmp/custom_mcp_cache.duckdb",
             ),
         )
 
         assertEquals("from-env", config.geminiApiKey)
         assertEquals("gemini-3.5-flash", config.intakeModel)
         assertEquals("gemini-3.5-pro", config.synthModel)
+        assertEquals(Path.of("/tmp/custom_mcp_cache.duckdb"), config.mcpApiCacheDbPath)
     }
 
     @Test

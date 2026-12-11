@@ -247,6 +247,39 @@ data class CitationAudit(
 )
 
 @Serializable
+data class VendorNarrative(
+    val vendorId: String,
+    val citedProfileMarkdown: String,
+)
+
+@Serializable
+data class DossierSynthesisOutput(
+    val executiveSummary: String,
+    val verdictNarrative: String,
+    val vendorDeepDives: List<VendorNarrative> = emptyList(),
+    val caveatsMarkdown: String,
+    val fullMarkdownNarrative: String,
+) {
+    fun allProseFields(): List<String> = buildList {
+        add(executiveSummary)
+        add(verdictNarrative)
+        vendorDeepDives.forEach { add(it.citedProfileMarkdown) }
+        add(caveatsMarkdown)
+        add(fullMarkdownNarrative)
+    }
+
+    companion object {
+        fun fromPlainMarkdown(markdown: String): DossierSynthesisOutput = DossierSynthesisOutput(
+            executiveSummary = "",
+            verdictNarrative = "",
+            vendorDeepDives = emptyList(),
+            caveatsMarkdown = "",
+            fullMarkdownNarrative = markdown,
+        )
+    }
+}
+
+@Serializable
 data class Dossier(
     val schemaVersion: String = "1.0",
     val generatedAt: String,
@@ -259,4 +292,5 @@ data class Dossier(
     val vendors: List<DossierVendor>,
     val citationAudit: CitationAudit,
     val markdownNarrative: String,
+    val synthesisProjection: DossierSynthesisOutput? = null,
 )
