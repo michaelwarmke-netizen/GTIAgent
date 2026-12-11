@@ -1,0 +1,14 @@
+# Local secrets (never commit)
+.env
+.env.*
+!.env.example
+
+# Gradle & IDE build outputs
+.gradle/
+build/
+*/build/
+
+# Raw and processed local datasets
+data/raw/
+data/*.duckdb
+data/*.duckdb.wal

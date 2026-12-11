@@ -1,0 +1,68 @@
+package com.govtech.intel.config
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+data class EnvironmentConfig(
+    val geminiApiKey: String,
+    val usptoApiKey: String,
+    val intakeModel: String = DEFAULT_MODEL,
+    val synthModel: String = DEFAULT_MODEL,
+    val sbirDbPath: Path = Path.of("data/sbir_intel.duckdb"),
+    val apiCacheDbPath: Path = Path.of("data/api_cache.duckdb"),
+    val noCache: Boolean = false,
+    val skipHitl: Boolean = false,
+    val includeInlineJson: Boolean = false,
+) {
+    fun requireReadableSbirDatabase() {
+        if (!Files.isRegularFile(sbirDbPath) || !Files.isReadable(sbirDbPath)) {
+            throw IllegalStateException(
+                "SBIR intelligence database is missing or unreadable at $sbirDbPath. " +
+                    "Run './gradlew :ingest:run --args=\"--csv data/raw/award_data.csv\"' first.",
+            )
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+        fun load(
+            envFile: Path = Path.of(".env"),
+            envMap: Map<String, String> = System.getenv(),
+            noCache: Boolean = false,
+            skipHitl: Boolean = false,
+            includeInlineJson: Boolean = false,
+        ): EnvironmentConfig {
+            val fileValues = parseDotEnv(envFile)
+            fun resolve(key: String, default: String = ""): String =
+                envMap[key]?.takeIf { it.isNotBlank() }
+                    ?: fileValues[key]?.takeIf { it.isNotBlank() }
+                    ?: default
+
+            return EnvironmentConfig(
+                geminiApiKey = resolve("GEMINI_API_KEY"),
+                usptoApiKey = resolve("USPTO_API_KEY"),
+                intakeModel = resolve("GTI_INTAKE_MODEL", DEFAULT_MODEL),
+                synthModel = resolve("GTI_SYNTH_MODEL", DEFAULT_MODEL),
+                sbirDbPath = Path.of(resolve("GTI_SBIR_DB_PATH", "data/sbir_intel.duckdb")),
+                apiCacheDbPath = Path.of(resolve("GTI_API_CACHE_DB_PATH", "data/api_cache.duckdb")),
+                noCache = noCache,
+                skipHitl = skipHitl,
+                includeInlineJson = includeInlineJson,
+            )
+        }
+
+        private fun parseDotEnv(envFile: Path): Map<String, String> {
+            if (!Files.isRegularFile(envFile)) return emptyMap()
+            return Files.readAllLines(envFile)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") && '=' in it }
+                .associate { line ->
+                    val idx = line.indexOf('=')
+                    val key = line.substring(0, idx).trim()
+                    val value = line.substring(idx + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+                    key to value
+                }
+        }
+    }
+}
