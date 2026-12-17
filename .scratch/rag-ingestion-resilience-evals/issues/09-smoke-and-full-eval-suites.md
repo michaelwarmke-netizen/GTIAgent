@@ -4,10 +4,10 @@
 
 **Blocked by:** 04: Supporting document retrieval in the Dossier workflow with verified `[DOC]` citations, 05: Resilient LLM calls with exponential backoff, jitter, fallback model, and prominent errors, 07: Two-layer context management (token-threshold session compaction and priority prompt budgeting)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] A root Gradle task (`smokeEval`) runs 4–5 fast, offline, deterministic high-signal cases covering happy-path `Landscape Verdict`, prompt-injection refusal, citation-hallucination guardrail fallback, degraded external-source handling, and supporting document RAG grounding, failing the build unless 100% of cases pass
-- [ ] A root Gradle task (`fullEval`) runs an expanded offline dataset of roughly 20–30 cases spanning multi-format document retrieval (recall@k / MRR), ambiguous or mixed vendor landscapes, multi-turn human-in-the-loop weight re-ranking, entity-resolution edge cases, partial and full source outages, prompt-injection variants, model fallback under outage, non-retriable error handling, and citation fidelity
-- [ ] `fullEval` computes per-dimension scores (verdict accuracy, `Vendor Classification` accuracy, citation fidelity, trajectory conformance, retrieval quality, refusal precision, resilience handling) and an overall weighted score, writing both JSON and Markdown scorecard reports and printing a concise console summary
-- [ ] `fullEval` passes as an informational scorecard by default and fails only when an optional minimum-score property is supplied and the overall weighted score falls below it
-- [ ] Existing golden and live evaluation suites remain intact and passing
+- [x] A root Gradle task (`smokeEval`) runs 4–5 fast, offline, deterministic high-signal cases covering happy-path `Landscape Verdict`, prompt-injection refusal, citation-hallucination guardrail fallback, degraded external-source handling, and supporting document RAG grounding, failing the build unless 100% of cases pass
+- [x] A root Gradle task (`fullEval`) runs an expanded offline dataset of roughly 20–30 cases spanning multi-format document retrieval (recall@k / MRR), ambiguous or mixed vendor landscapes, multi-turn human-in-the-loop weight re-ranking, entity-resolution edge cases, partial and full source outages, prompt-injection variants, model fallback under outage, non-retriable error handling, and citation fidelity
+- [x] `fullEval` computes per-dimension scores (verdict accuracy, `Vendor Classification` accuracy, citation fidelity, trajectory conformance, retrieval quality, refusal precision, resilience handling) and an overall weighted score, writing both JSON and Markdown scorecard reports and printing a concise console summary
+- [x] `fullEval` passes as an informational scorecard by default and fails only when an optional minimum-score property is supplied and the overall weighted score falls below it
+- [x] Existing golden and live evaluation suites remain intact and passing

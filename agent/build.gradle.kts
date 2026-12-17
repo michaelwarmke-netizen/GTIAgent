@@ -30,7 +30,7 @@ tasks.named<JavaExec>("run") {
 
 tasks.named<Test>("test") {
     useJUnitPlatform {
-        excludeTags("live", "integration")
+        excludeTags("live", "integration", "smoke-eval", "full-eval")
     }
 }
 
@@ -54,6 +54,34 @@ tasks.register<Test>("mcpVerify") {
     classpath = sourceSets["test"].runtimeClasspath
     useJUnitPlatform {
         includeTags("mcp-verify")
+    }
+    testLogging {
+        events("passed", "skipped", "failed", "standardOut")
+    }
+}
+
+tasks.register<Test>("smokeEval") {
+    description = "Runs fast offline high-signal smoke evaluation suite (100% pass gate)."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform {
+        includeTags("smoke-eval")
+    }
+    testLogging {
+        events("passed", "skipped", "failed")
+    }
+}
+
+tasks.register<Test>("fullEval") {
+    description = "Runs comprehensive offline scored evaluation suite and writes JSON/Markdown scorecards."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    project.findProperty("fullEvalMinScore")?.toString()?.let { systemProperty("fullEvalMinScore", it) }
+    systemProperty("fullEvalReportDir", rootProject.layout.buildDirectory.dir("reports/eval/full").get().asFile.absolutePath)
+    useJUnitPlatform {
+        includeTags("full-eval")
     }
     testLogging {
         events("passed", "skipped", "failed", "standardOut")

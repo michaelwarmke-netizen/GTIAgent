@@ -42,6 +42,18 @@ tasks.register("integrationTest") {
     dependsOn(":agent:integrationTest")
 }
 
+tasks.register("smokeEval") {
+    description = "Runs fast offline high-signal smoke evaluation suite (100% pass gate)."
+    group = "verification"
+    dependsOn(":agent:smokeEval")
+}
+
+tasks.register("fullEval") {
+    description = "Runs comprehensive offline scored evaluation suite (informational unless -PfullEvalMinScore is set)."
+    group = "verification"
+    dependsOn(":agent:fullEval")
+}
+
 tasks.register("liveEval") {
     description = "Runs Tier 2 live Gemini + local MCP evaluation trajectories."
     group = "verification"
