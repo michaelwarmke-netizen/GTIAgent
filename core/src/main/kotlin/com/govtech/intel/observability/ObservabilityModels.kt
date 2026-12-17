@@ -108,6 +108,23 @@ data class ModelFailureEvent(
 )
 
 @Serializable
+data class ContextBudgetEvent(
+    val eventType: String = "CONTEXT_BUDGET",
+    val traceId: String,
+    val sessionId: String,
+    val operation: String,
+    val estimatedTokensBefore: Int,
+    val estimatedTokensAfter: Int,
+    val maxTokens: Int,
+    val chunksKept: Int = 0,
+    val chunksDropped: Int = 0,
+    val vendorsCompacted: Int = 0,
+    val turnsKept: Int = 0,
+    val turnsDropped: Int = 0,
+    val hadCompactedSummary: Boolean = false,
+)
+
+@Serializable
 data class RunAuditRecord(
     val eventType: String = "RUN_AUDIT",
     val sessionId: String,

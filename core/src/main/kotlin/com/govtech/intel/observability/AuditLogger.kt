@@ -66,6 +66,10 @@ class AuditLogger(
         emitStructured(sanitized.eventType, sanitized.traceId, sanitized.sessionId, sanitized.operation, json.encodeToString(sanitized))
     }
 
+    fun logContextBudget(event: ContextBudgetEvent) {
+        emitStructured(event.eventType, event.traceId, event.sessionId, event.operation, json.encodeToString(event))
+    }
+
     fun logRunAudit(record: RunAuditRecord): RunAuditRecord {
         val sanitized = record.copy(
             capabilityAreaSummary = SecretRedactor.sanitizeSummary(record.capabilityAreaSummary, knownSecrets),

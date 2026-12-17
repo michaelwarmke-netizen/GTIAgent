@@ -4,11 +4,13 @@
  */
 package com.govtech.intel.agent
 
+import com.google.adk.kt.summarizer.EventSummarizer
 import com.govtech.intel.clients.NonSbirIncumbent
 import com.govtech.intel.clients.UsaSpendingLookupPort
 import com.govtech.intel.clients.UsaSpendingLookupResult
 import com.govtech.intel.clients.UsptoLookupPort
 import com.govtech.intel.clients.UsptoLookupResult
+import com.govtech.intel.context.ContextManagementConfig
 import com.govtech.intel.embedding.EmbeddingClient
 import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.ScopeSpec
@@ -72,6 +74,8 @@ data class WorkflowDependencies(
     val synthesizerLlm: SynthesizerLlmPort,
     val documentSearch: DocumentSearchPort = DocumentSearchPort { _, _, _, _ -> emptyList() },
     val documentStrategyOverrides: Map<String, String> = emptyMap(),
+    val eventSummarizer: EventSummarizer = DeterministicEventSummarizer(),
+    val contextConfig: ContextManagementConfig = ContextManagementConfig(),
     val hitlReplyParser: HitlReplyParser = HitlReplyParser(),
     val today: LocalDate = LocalDate.now(),
     val skipHitl: Boolean = false,

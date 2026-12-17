@@ -6,6 +6,7 @@ package com.govtech.intel.agent
 
 import com.google.adk.kt.agents.ResumabilityConfig
 import com.google.adk.kt.apps.App
+import com.google.adk.kt.summarizer.EventsCompactionConfig
 import com.google.adk.kt.tools.BaseTool
 import com.google.adk.kt.workflow.JoinNode
 import com.google.adk.kt.workflow.Start
@@ -19,12 +20,17 @@ object GovTechWorkflowFactory {
     /** Maximum prompt length accepted at intake before truncation. */
     const val MAX_PROMPT_CHARS = 20_000
 
-    /** Creates a resumable ADK [App] wrapping the GovTech market-gap workflow. */
+    /** Creates a resumable ADK [App] with token-threshold event compaction enabled. */
     fun createApp(deps: WorkflowDependencies, appName: String = "govtech-market-gap"): App =
         App(
             appName = appName,
             rootNode = create(deps),
             resumabilityConfig = ResumabilityConfig(isResumable = true),
+            eventsCompactionConfig = EventsCompactionConfig(
+                summarizer = deps.eventSummarizer,
+                tokenThreshold = deps.contextConfig.compactionTokenThreshold,
+                eventRetentionSize = deps.contextConfig.compactionRetentionSize,
+            ),
         )
 
     /** Builds the deterministic ADK [Workflow] graph using the injected [deps]. */

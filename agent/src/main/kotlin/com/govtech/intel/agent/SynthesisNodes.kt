@@ -13,6 +13,7 @@ import com.govtech.intel.agent.WorkflowStateHelpers.emitRunAudit
 import com.govtech.intel.agent.WorkflowStateHelpers.readJsonState
 import com.govtech.intel.agent.WorkflowStateHelpers.readOptionalJsonState
 import com.govtech.intel.agent.WorkflowStateHelpers.timedNode
+import com.govtech.intel.context.PromptBudgeter
 import com.govtech.intel.dossier.CitationVerifier
 import com.govtech.intel.dossier.DeterministicFallbackRenderer
 import com.govtech.intel.dossier.DossierAssembler
@@ -41,10 +42,22 @@ internal object SynthesisNodes {
                 val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
                 val feedback = context.state[SessionKeys.SYNTH_FEEDBACK]?.toString()?.takeIf { it.isNotBlank() }
                 val docIntel = readOptionalJsonState<DocumentIntel>(context, SessionKeys.DOCUMENT_INTEL)
+                val budgeted = PromptBudgeter.budgetSynthesis(
+                    instructions = GeminiSynthesizerLlmPort.SYSTEM_INSTRUCTIONS,
+                    scope = scope,
+                    landscape = landscape,
+                    registry = registry,
+                    correctionFeedback = feedback,
+                    supportingDocuments = docIntel?.chunks.orEmpty(),
+                    maxTokens = deps.contextConfig.maxPromptTokens,
+                    traceId = context.invocationId,
+                    sessionId = context.session.key.id ?: "unknown",
+                )
+                deps.auditLogger?.logContextBudget(budgeted.auditEvent)
 
                 val synthesis = try {
                     deps.synthesizerLlm.synthesizeWithDocuments(
-                        scope, landscape, registry, feedback, docIntel?.chunks.orEmpty(),
+                        scope, landscape, registry, feedback, budgeted.keptDocuments,
                     )
                 } catch (ex: CancellationException) {
                     throw ex

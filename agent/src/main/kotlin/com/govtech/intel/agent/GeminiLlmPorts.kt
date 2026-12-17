@@ -8,6 +8,7 @@ import com.google.genai.Client
 import com.google.genai.types.GenerateContentConfig
 import com.google.genai.types.GenerateContentResponse
 import com.govtech.intel.config.EnvironmentConfig
+import com.govtech.intel.context.PromptBudgeter
 import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.ScopeSpec
@@ -71,6 +72,7 @@ class GeminiSynthesizerLlmPort(
     private val modelName: String,
     private val fallbackModel: String? = EnvironmentConfig.DEFAULT_FALLBACK_MODEL,
     private val modelCaller: ResilientModelCaller = ResilientModelCaller(),
+    private val maxPromptTokens: Int = EnvironmentConfig.DEFAULT_MAX_PROMPT_TOKENS,
     private val onTokens: (TokenCount) -> Unit = {},
 ) : SynthesizerLlmPort {
     /** Convenience constructor creating a dedicated [Client] with SDK retries disabled. */
@@ -91,43 +93,15 @@ class GeminiSynthesizerLlmPort(
         correctionFeedback: String?,
         supportingDocuments: List<DocumentChunkMatch>,
     ): DossierSynthesisOutput = withContext(Dispatchers.IO) {
-        val feedbackSection = if (!correctionFeedback.isNullOrBlank()) {
-            "\nCORRECTION FEEDBACK FROM CITATION GUARDRAIL:\n$correctionFeedback\n"
-        } else {
-            ""
-        }
-        val docsSection = if (supportingDocuments.isNotEmpty()) {
-            val formatted = supportingDocuments.joinToString("\n---\n") { doc ->
-                "[DOC:${doc.documentId}] (${doc.title}, ${doc.documentType}, chunk ${doc.chunkIndex}):\n${doc.contentText}"
-            }
-            "\nSUPPORTING DOCUMENTS (narrative context only; never alter deterministic scores or verdict):\n$formatted\n"
-        } else {
-            ""
-        }
-        val prompt = """
-            You are SynthesizerAgent producing a schema-enforced DossierSynthesisOutput for a GovTech Market-Gap & Build/Buy/Partner Dossier.
-            Rules:
-            1. Use ONLY identifiers present in VerifiedCitationRegistry, formatted as [SBIR:<id>], [USPTO:<number>], [USASpending:<award_id>], or [DOC:<id>].
-            2. Use ONLY dollar amounts present in ScoredLandscape, extracted from Supporting Documents, or the policy thresholds ($1M, $5M).
-            3. Never invent contract IDs, patent numbers, document IDs, or dollar figures in ANY field (executiveSummary, verdictNarrative, vendorDeepDives, caveatsMarkdown, or fullMarkdownNarrative).
-            4. In fullMarkdownNarrative, include these 6 sections:
-               1. Executive Header & Data Completeness Banner (only if degraded)
-               2. Landscape Verdict
-               3. Ranked Vendor Comparison Table (top 10)
-               4. Vendor Deep-Dive Profiles (top 10)
-               5. Additional Screened Vendors (ranks 11-25, if present)
-               6. Caveats, Methodology & Verified Citation Appendix
-            $feedbackSection
-            SCOPE:
-            ${AppJson.withDefaults.encodeToString(scope)}
-
-            SCORED LANDSCAPE:
-            ${AppJson.withDefaults.encodeToString(landscape)}
-
-            VERIFIED CITATION REGISTRY:
-            ${AppJson.withDefaults.encodeToString(registry)}
-            $docsSection
-        """.trimIndent()
+        val prompt = PromptBudgeter.budgetSynthesis(
+            instructions = SYSTEM_INSTRUCTIONS,
+            scope = scope,
+            landscape = landscape,
+            registry = registry,
+            correctionFeedback = correctionFeedback,
+            supportingDocuments = supportingDocuments,
+            maxTokens = maxPromptTokens,
+        ).prompt
 
         val config = GenerateContentConfig.builder()
             .responseMimeType("application/json")
@@ -141,6 +115,24 @@ class GeminiSynthesizerLlmPort(
         val raw = response.text().orEmpty().trim()
         runCatching { AppJson.withDefaults.decodeFromString<DossierSynthesisOutput>(raw) }
             .getOrElse { DossierSynthesisOutput.fromPlainMarkdown(raw) }
+    }
+
+    companion object {
+        /** Pinned Tier 1 system instructions shared by [GeminiSynthesizerLlmPort] and [PromptBudgeter]. */
+        val SYSTEM_INSTRUCTIONS: String = """
+            You are SynthesizerAgent producing a schema-enforced DossierSynthesisOutput for a GovTech Market-Gap & Build/Buy/Partner Dossier.
+            Rules:
+            1. Use ONLY identifiers present in VerifiedCitationRegistry, formatted as [SBIR:<id>], [USPTO:<number>], [USASpending:<award_id>], or [DOC:<id>].
+            2. Use ONLY dollar amounts present in ScoredLandscape, extracted from Supporting Documents, or the policy thresholds (${'$'}1M, ${'$'}5M).
+            3. Never invent contract IDs, patent numbers, document IDs, or dollar figures in ANY field (executiveSummary, verdictNarrative, vendorDeepDives, caveatsMarkdown, or fullMarkdownNarrative).
+            4. In fullMarkdownNarrative, include these 6 sections:
+               1. Executive Header & Data Completeness Banner (only if degraded)
+               2. Landscape Verdict
+               3. Ranked Vendor Comparison Table (top 10)
+               4. Vendor Deep-Dive Profiles (top 10)
+               5. Additional Screened Vendors (ranks 11-25, if present)
+               6. Caveats, Methodology & Verified Citation Appendix
+        """.trimIndent()
     }
 }
 

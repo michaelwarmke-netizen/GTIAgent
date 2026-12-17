@@ -4,6 +4,8 @@
  */
 package com.govtech.intel.agent
 
+import com.google.adk.kt.summarizer.EventSummarizer
+import com.google.adk.kt.summarizer.LlmEventSummarizer
 import com.google.adk.kt.webserver.AdkApiServer
 import com.google.adk.kt.webserver.AdkServerConfig
 import com.google.adk.kt.webserver.dev.AdkDevServer
@@ -17,6 +19,7 @@ import com.govtech.intel.clients.UsptoClient
 import com.govtech.intel.clients.UsptoLookupPort
 import com.govtech.intel.clients.UsptoLookupResult
 import com.govtech.intel.config.EnvironmentConfig
+import com.govtech.intel.context.ContextManagementConfig
 import com.govtech.intel.embedding.GeminiEmbeddingClient
 import com.govtech.intel.model.SourceStatus
 import com.govtech.intel.observability.AuditLogger
@@ -88,8 +91,14 @@ fun main(args: Array<String>) {
     val httpTransport = JavaHttpTransport()
     val usptoLookup = buildUsptoLookup(config, directUspto, mockLlm, httpTransport, apiCache)
 
-    val (intakeLlm, synthesizerLlm, embeddingClient, hitlParser) = if (mockLlm) {
-        LlmBundle(LocalMockIntakeLlmPort(), LocalMockSynthesizerLlmPort(), null, HitlReplyParser())
+    val contextConfig = ContextManagementConfig(
+        compactionTokenThreshold = config.compactionTokenThreshold,
+        compactionRetentionSize = config.compactionRetentionSize,
+        intakeTurnWindow = config.intakeTurnWindow,
+        maxPromptTokens = config.maxPromptTokens,
+    )
+    val (intakeLlm, synthesizerLlm, embeddingClient, hitlParser, eventSummarizer) = if (mockLlm) {
+        LlmBundle(LocalMockIntakeLlmPort(), LocalMockSynthesizerLlmPort(), null, HitlReplyParser(), DeterministicEventSummarizer())
     } else {
         require(config.geminiApiKey.isNotBlank()) { "GEMINI_API_KEY is required in .env or environment (or pass --mock-llm)." }
         val genaiClient = GenAiClientFactory.create(config.geminiApiKey)
@@ -97,15 +106,17 @@ fun main(args: Array<String>) {
         val nlFallback = GeminiHitlFallbackParser(genaiClient, config.intakeModel, config.intakeFallbackModel, modelCaller) { c ->
             hitlTokens.updateAndGet { it + c }
         }
+        val summarizerModel = ResilientGeminiAdkModel(genaiClient, config.intakeModel, config.intakeFallbackModel, modelCaller)
         LlmBundle(
             intake = GeminiIntakeLlmPort(genaiClient, config.intakeModel, config.intakeFallbackModel, modelCaller) { c ->
                 intakeTokens.updateAndGet { it + c }
             },
-            synthesizer = GeminiSynthesizerLlmPort(genaiClient, config.synthModel, config.synthFallbackModel, modelCaller) { c ->
-                synthTokens.updateAndGet { it + c }
-            },
+            synthesizer = GeminiSynthesizerLlmPort(
+                genaiClient, config.synthModel, config.synthFallbackModel, modelCaller, config.maxPromptTokens,
+            ) { c -> synthTokens.updateAndGet { it + c } },
             embedder = GeminiEmbeddingClient(genaiClient),
             hitlParser = HitlReplyParser(nlFallback = nlFallback::parse),
+            eventSummarizer = LlmEventSummarizer(summarizerModel),
         )
     }
 
@@ -124,6 +135,8 @@ fun main(args: Array<String>) {
         synthesizerLlm = synthesizerLlm,
         documentSearch = docRepo,
         documentStrategyOverrides = config.documentStrategyOverrides,
+        eventSummarizer = eventSummarizer,
+        contextConfig = contextConfig,
         hitlReplyParser = hitlParser,
         skipHitl = config.skipHitl,
         includeInlineJson = config.includeInlineJson,
@@ -148,6 +161,7 @@ private data class LlmBundle(
     val synthesizer: SynthesizerLlmPort,
     val embedder: GeminiEmbeddingClient?,
     val hitlParser: HitlReplyParser,
+    val eventSummarizer: EventSummarizer,
 )
 
 private fun buildUsptoLookup(

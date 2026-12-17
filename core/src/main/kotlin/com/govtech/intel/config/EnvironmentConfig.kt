@@ -25,6 +25,10 @@ data class EnvironmentConfig(
     val skipHitl: Boolean = false,
     val includeInlineJson: Boolean = false,
     val documentStrategyOverrides: Map<String, String> = emptyMap(),
+    val compactionTokenThreshold: Int = DEFAULT_COMPACTION_TOKEN_THRESHOLD,
+    val compactionRetentionSize: Int = DEFAULT_COMPACTION_RETENTION_SIZE,
+    val intakeTurnWindow: Int = DEFAULT_INTAKE_TURN_WINDOW,
+    val maxPromptTokens: Int = DEFAULT_MAX_PROMPT_TOKENS,
 ) {
     fun knownSecrets(): List<String> = listOf(
         geminiApiKey,
@@ -46,6 +50,10 @@ data class EnvironmentConfig(
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_FALLBACK_MODEL = "gemini-2.5-flash"
         const val DEFAULT_MCP_SERVER_URL = "http://127.0.0.1:8081/mcp"
+        const val DEFAULT_COMPACTION_TOKEN_THRESHOLD = 8_000
+        const val DEFAULT_COMPACTION_RETENTION_SIZE = 6
+        const val DEFAULT_INTAKE_TURN_WINDOW = 3
+        const val DEFAULT_MAX_PROMPT_TOKENS = 24_000
 
         fun load(
             envFile: Path = Path.of(".env"),
@@ -78,6 +86,10 @@ data class EnvironmentConfig(
                 skipHitl = skipHitl,
                 includeInlineJson = includeInlineJson,
                 documentStrategyOverrides = parseStrategyOverrides(resolve("GTI_DOC_STRATEGY_OVERRIDES")),
+                compactionTokenThreshold = resolve("GTI_COMPACTION_TOKEN_THRESHOLD").toIntOrNull() ?: DEFAULT_COMPACTION_TOKEN_THRESHOLD,
+                compactionRetentionSize = resolve("GTI_COMPACTION_RETENTION_SIZE").toIntOrNull() ?: DEFAULT_COMPACTION_RETENTION_SIZE,
+                intakeTurnWindow = resolve("GTI_INTAKE_TURN_WINDOW").toIntOrNull() ?: DEFAULT_INTAKE_TURN_WINDOW,
+                maxPromptTokens = resolve("GTI_MAX_PROMPT_TOKENS").toIntOrNull() ?: DEFAULT_MAX_PROMPT_TOKENS,
             )
         }
 

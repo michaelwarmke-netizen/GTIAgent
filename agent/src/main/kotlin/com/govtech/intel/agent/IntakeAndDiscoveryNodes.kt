@@ -12,6 +12,7 @@ import com.google.adk.kt.workflow.emit
 import com.google.adk.kt.workflow.node
 import com.govtech.intel.agent.WorkflowStateHelpers.readNodeLatencies
 import com.govtech.intel.agent.WorkflowStateHelpers.timedNode
+import com.govtech.intel.context.PromptBudgeter
 import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.ScopeSpec
 import com.govtech.intel.observability.CacheStats
@@ -30,9 +31,20 @@ internal object IntakeAndDiscoveryNodes {
             timedNode(context, "intake_agent", deps.auditLogger) {
                 val rawPrompt = context.userContent?.text().orEmpty().take(maxPromptChars)
                 context.updateState(SessionKeys.USER_PROMPT, rawPrompt)
+                val sessionCtx = SessionContextExtractor.extract(context.session, context.invocationId)
+                val budgeted = PromptBudgeter.budgetIntake(
+                    compactedSummary = sessionCtx.compactedSummary,
+                    priorTurns = sessionCtx.priorTurns,
+                    currentPrompt = rawPrompt,
+                    turnWindow = deps.contextConfig.intakeTurnWindow,
+                    maxTokens = deps.contextConfig.maxPromptTokens,
+                    traceId = context.invocationId,
+                    sessionId = context.session.key.id ?: "unknown",
+                )
+                deps.auditLogger?.logContextBudget(budgeted.auditEvent)
 
                 val spec = try {
-                    deps.intakeLlm.scope(rawPrompt)
+                    deps.intakeLlm.scope(budgeted.prompt)
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
