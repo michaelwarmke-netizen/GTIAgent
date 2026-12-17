@@ -5,11 +5,16 @@ package com.govtech.intel.ingest
 
 import com.govtech.intel.config.EnvironmentConfig
 import com.govtech.intel.embedding.GeminiEmbeddingClient
+import com.govtech.intel.ingest.docs.DocsCli
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Path
 
 /** Parses CLI flags, wires the optional Gemini embedding client, and executes ingestion. */
 fun main(args: Array<String>) = runBlocking {
+    if (args.firstOrNull() == "docs") {
+        DocsCli.run(args.drop(1))
+        return@runBlocking
+    }
     val parsed = parseCliArgs(args)
     val config = EnvironmentConfig.load()
 

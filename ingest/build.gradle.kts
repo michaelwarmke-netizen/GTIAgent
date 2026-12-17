@@ -7,6 +7,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.duckdb.jdbc)
     implementation(libs.commons.csv)
+    implementation(libs.langchain4j.core)
+    implementation(libs.langchain4j)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)

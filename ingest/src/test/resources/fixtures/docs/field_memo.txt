@@ -1,0 +1,5 @@
+Field memo regarding counter-UAS acoustic detection arrays deployed at test range Bravo.
+
+The first paragraph summarizes baseline ambient wind noise measurements taken across three consecutive mornings.
+
+The second paragraph covers sensor calibration offsets, battery replacement cadence, and transport weight constraints for two-person teams.

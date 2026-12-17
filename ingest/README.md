@@ -12,6 +12,12 @@ Batch CLI pipeline that imports bulk SBIR/STTR federal R&D award CSV exports int
 
 ## Usage & Testing
 ```bash
+# SBIR/STTR bulk CSV ingestion
 ./gradlew :ingest:run --args="--csv data/raw/award_data.csv --skip-embeddings --min-rows 1"
+
+# Supporting document ingestion (plain text and Markdown)
+./gradlew :ingest:run --args="docs add path/to/notes.md path/to/docs_dir --skip-embeddings"
+./gradlew :ingest:run --args="docs list"
+
 ./gradlew :ingest:test
 ```
