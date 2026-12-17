@@ -1,5 +1,10 @@
+/**
+ * Combines the deterministic scored landscape, citation audit, and verified
+ * Markdown narrative into the final [Dossier] payload and formatted chat output.
+ */
 package com.govtech.intel.dossier
 
+import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.CitationAudit
 import com.govtech.intel.model.Dossier
 import com.govtech.intel.model.DossierSynthesisOutput
@@ -16,10 +21,7 @@ data class AssembledDossier(
 )
 
 object DossierAssembler {
-    private val json = Json {
-        prettyPrint = true
-        encodeDefaults = true
-    }
+    private val json = Json(AppJson.withDefaults) { prettyPrint = true }
 
     fun assemble(
         scope: ScopeSpec,

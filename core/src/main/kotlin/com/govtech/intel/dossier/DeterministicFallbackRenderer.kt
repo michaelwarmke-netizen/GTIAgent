@@ -1,18 +1,22 @@
+/**
+ * Deterministic Markdown dossier renderer used when language-model synthesis
+ * fails citation verification retries or when running in offline mock mode.
+ */
 package com.govtech.intel.dossier
 
-import com.govtech.intel.model.CitationSource
 import com.govtech.intel.model.DataCompleteness
 import com.govtech.intel.model.DossierVendor
-import com.govtech.intel.model.LandscapeVerdict
 import com.govtech.intel.model.ScopeSpec
 import com.govtech.intel.model.ScoredLandscape
-import com.govtech.intel.model.SourceStatus
-import com.govtech.intel.model.VendorClassification
 import com.govtech.intel.model.VerifiedCitationRegistry
 import java.util.Locale
 
+/**
+ * Renders a complete 6-section Markdown dossier strictly from verified deterministic outputs.
+ */
 object DeterministicFallbackRenderer {
 
+    /** Builds the Markdown dossier for [scope], [landscape], and [registry]. */
     fun render(
         scope: ScopeSpec,
         landscape: ScoredLandscape,
@@ -25,7 +29,7 @@ object DeterministicFallbackRenderer {
 
         if (landscape.vendors.isEmpty()) {
             appendWhiteSpaceSummary(sb, scope)
-            appendMethodologyAndCitations(sb, landscape, registry)
+            appendMethodologyAndCitations(sb, registry)
             return sb.toString().trimEnd()
         }
 
@@ -34,10 +38,8 @@ object DeterministicFallbackRenderer {
 
         appendComparisonTable(sb, topK)
         appendDeepDiveProfiles(sb, topK)
-        if (additional.isNotEmpty()) {
-            appendAdditionalVendors(sb, additional)
-        }
-        appendMethodologyAndCitations(sb, landscape, registry)
+        if (additional.isNotEmpty()) appendAdditionalVendors(sb, additional)
+        appendMethodologyAndCitations(sb, registry)
         return sb.toString().trimEnd()
     }
 
@@ -67,7 +69,7 @@ object DeterministicFallbackRenderer {
         val w = landscape.appliedWeights
         sb.appendLine("## 2. Landscape Verdict")
         sb.appendLine()
-        sb.appendLine("**Verdict:** ${formatVerdict(landscape.landscapeVerdict)}")
+        sb.appendLine("**Verdict:** ${DossierFormatters.formatVerdict(landscape.landscapeVerdict)}")
         sb.appendLine()
         sb.appendLine("**Trigger Rationale:** ${landscape.verdictRationale}")
         sb.appendLine()
@@ -99,11 +101,10 @@ object DeterministicFallbackRenderer {
         for (v in topK) {
             val millDisplay = v.millRiskScore?.let { "$it (${v.millRiskBand})" } ?: "N/A — Non-SBIR"
             val p2Display = if (v.expiringSoon) "${v.phase2Window} (EXPIRING_SOON)" else v.phase2Window.name
-            val ipDisplay = formatIpDisplay(v)
-            val spendDisplay = formatSpendDisplay(v)
             sb.appendLine(
-                "| ${v.rank} | ${v.canonicalName} | ${formatClassification(v.classification)} | ${v.classificationRationale} | " +
-                    "${"%.1f".format(Locale.US, v.compositeRankScore)} | $millDisplay | $p2Display | $ipDisplay | $spendDisplay |",
+                "| ${v.rank} | ${v.canonicalName} | ${DossierFormatters.formatClassification(v.classification)} | ${v.classificationRationale} | " +
+                    "${"%.1f".format(Locale.US, v.compositeRankScore)} | $millDisplay | $p2Display | " +
+                    "${DossierFormatters.formatIpDisplay(v)} | ${DossierFormatters.formatSpendDisplay(v)} |",
             )
         }
         sb.appendLine()
@@ -113,12 +114,20 @@ object DeterministicFallbackRenderer {
         sb.appendLine("## 4. Vendor Deep-Dive Profiles")
         sb.appendLine()
         for (v in topK) {
-            sb.appendLine("### ${v.rank}. ${v.canonicalName} — ${formatClassification(v.classification)} (${v.classificationRationale})")
-            sb.appendLine("- **SBIR History:** ${v.sbirSummary.totalSbirAwards} awards (Phase I: ${v.sbirSummary.phase1Count}, Phase II: ${v.sbirSummary.phase2Count}), total ${formatDollars(v.sbirSummary.totalSbirDollars)}.")
-            sb.appendLine("- **USPTO IP (${v.ipSummary.sourceStatus} / ${v.ipSummary.matchConfidence}):** ${formatIpDisplay(v)}.")
-            sb.appendLine("- **USASpending (${v.spendSummary.sourceStatus} / ${v.spendSummary.matchConfidence}):** Post-Phase-II DoD ${formatSpendDisplay(v)}; Explicit SR3/ST3 ${formatSr3Display(v)}; Active DoD IDV: ${v.spendSummary.activeDodIdv}.")
+            sb.appendLine("### ${v.rank}. ${v.canonicalName} — ${DossierFormatters.formatClassification(v.classification)} (${v.classificationRationale})")
+            sb.appendLine(
+                "- **SBIR History:** ${v.sbirSummary.totalSbirAwards} awards " +
+                    "(Phase I: ${v.sbirSummary.phase1Count}, Phase II: ${v.sbirSummary.phase2Count}), " +
+                    "total ${DossierFormatters.formatDollars(v.sbirSummary.totalSbirDollars)}.",
+            )
+            sb.appendLine("- **USPTO IP (${v.ipSummary.sourceStatus} / ${v.ipSummary.matchConfidence}):** ${DossierFormatters.formatIpDisplay(v)}.")
+            sb.appendLine(
+                "- **USASpending (${v.spendSummary.sourceStatus} / ${v.spendSummary.matchConfidence}):** " +
+                    "Post-Phase-II DoD ${DossierFormatters.formatSpendDisplay(v)}; " +
+                    "Explicit SR3/ST3 ${DossierFormatters.formatSr3Display(v)}; Active DoD IDV: ${v.spendSummary.activeDodIdv}.",
+            )
             if (v.citations.isNotEmpty()) {
-                val tags = v.citations.take(6).joinToString(", ") { formatTag(it.source, it.identifier) }
+                val tags = v.citations.take(6).joinToString(", ") { DossierFormatters.formatTag(it.source, it.identifier) }
                 sb.appendLine("- **Verified Citations:** $tags")
             }
             sb.appendLine()
@@ -132,16 +141,15 @@ object DeterministicFallbackRenderer {
         sb.appendLine("|---:|---|---|---:|---|")
         for (v in additional) {
             val millDisplay = v.millRiskScore?.let { "$it" } ?: "N/A — Non-SBIR"
-            sb.appendLine("| ${v.rank} | ${v.canonicalName} | ${formatClassification(v.classification)} | ${"%.1f".format(Locale.US, v.compositeRankScore)} | $millDisplay |")
+            sb.appendLine(
+                "| ${v.rank} | ${v.canonicalName} | ${DossierFormatters.formatClassification(v.classification)} | " +
+                    "${"%.1f".format(Locale.US, v.compositeRankScore)} | $millDisplay |",
+            )
         }
         sb.appendLine()
     }
 
-    private fun appendMethodologyAndCitations(
-        sb: StringBuilder,
-        landscape: ScoredLandscape,
-        registry: VerifiedCitationRegistry,
-    ) {
+    private fun appendMethodologyAndCitations(sb: StringBuilder, registry: VerifiedCitationRegistry) {
         sb.appendLine("## 6. Caveats, Methodology & Verified Citation Appendix")
         sb.appendLine()
         sb.appendLine("- All Mill Risk Scores, obligation sums, Phase II windows, and Vendor Classifications are computed deterministically.")
@@ -157,52 +165,5 @@ object DeterministicFallbackRenderer {
         if (registry.usaSpendingAwardIds.isNotEmpty()) {
             sb.appendLine("**USASpending Citations:** ${registry.usaSpendingAwardIds.sorted().joinToString(", ") { "[USASpending:$it]" }}")
         }
-    }
-
-    private fun formatIpDisplay(v: DossierVendor): String = when (v.ipSummary.sourceStatus) {
-        SourceStatus.SOURCE_UNAVAILABLE -> "N/A (API Unavailable)"
-        SourceStatus.AMBIGUOUS_UNRESOLVED -> "N/A (Unresolved)"
-        SourceStatus.VERIFIED_ZERO -> "0"
-        SourceStatus.VERIFIED_MATCH -> "${v.ipSummary.activeGrantedPatents} active, ${v.ipSummary.expiredGrantedPatents} expired, ${v.ipSummary.pendingApplications} pending"
-    }
-
-    private fun formatSpendDisplay(v: DossierVendor): String = when (v.spendSummary.sourceStatus) {
-        SourceStatus.SOURCE_UNAVAILABLE -> "N/A (API Unavailable)"
-        SourceStatus.AMBIGUOUS_UNRESOLVED -> "N/A (Unresolved)"
-        SourceStatus.VERIFIED_ZERO -> "$0"
-        SourceStatus.VERIFIED_MATCH -> formatDollars(v.spendSummary.postPhase2NonSbirDodObligations)
-    }
-
-    private fun formatSr3Display(v: DossierVendor): String = when (v.spendSummary.sourceStatus) {
-        SourceStatus.SOURCE_UNAVAILABLE -> "N/A (API Unavailable)"
-        SourceStatus.AMBIGUOUS_UNRESOLVED -> "N/A (Unresolved)"
-        SourceStatus.VERIFIED_ZERO -> "$0"
-        SourceStatus.VERIFIED_MATCH -> formatDollars(v.spendSummary.sr3St3Obligations)
-    }
-
-    private fun formatDollars(amount: Double): String = when {
-        amount <= 0.0 -> "$0"
-        amount >= 1_000_000_000.0 -> "$${"%.2f".format(Locale.US, amount / 1_000_000_000.0)}B"
-        amount >= 1_000_000.0 -> "$${"%.2f".format(Locale.US, amount / 1_000_000.0)}M"
-        amount >= 1_000.0 -> "$${"%.1f".format(Locale.US, amount / 1_000.0)}K"
-        else -> "$${"%.0f".format(Locale.US, amount)}"
-    }
-
-    private fun formatVerdict(v: LandscapeVerdict): String = when (v) {
-        LandscapeVerdict.BUILD -> "BUILD"
-        LandscapeVerdict.PARTNER_TEAM -> "PARTNER / TEAM"
-        LandscapeVerdict.BUY_INTEGRATE -> "BUY / INTEGRATE"
-    }
-
-    private fun formatClassification(c: VendorClassification): String = when (c) {
-        VendorClassification.BUILD -> "BUILD"
-        VendorClassification.PARTNER_TEAM -> "PARTNER / TEAM"
-        VendorClassification.BUY_INTEGRATE -> "BUY / INTEGRATE"
-    }
-
-    private fun formatTag(source: CitationSource, id: String): String = when (source) {
-        CitationSource.SBIR -> "[SBIR:$id]"
-        CitationSource.USPTO -> "[USPTO:$id]"
-        CitationSource.USASPENDING -> "[USASpending:$id]"
     }
 }

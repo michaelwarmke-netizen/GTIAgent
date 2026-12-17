@@ -1,3 +1,7 @@
+/**
+ * Typed runtime configuration loader merging process environment variables
+ * with an optional local `.env` file and CLI flag overrides.
+ */
 package com.govtech.intel.config
 
 import java.nio.file.Files

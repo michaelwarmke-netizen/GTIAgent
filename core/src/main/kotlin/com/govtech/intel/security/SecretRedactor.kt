@@ -1,7 +1,8 @@
+/**
+ * Secret and personal-information redaction utilities used to keep credentials
+ * out of structured tool errors and stdout audit logs.
+ */
 package com.govtech.intel.security
-
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 
 /**
  * Strips credentials, authorization headers, and sensitive personal patterns
@@ -59,9 +60,6 @@ object SecretRedactor {
         return collapsed.take(maxChars)
     }
 
-    fun sha256Hex(text: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(text.toByteArray(StandardCharsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
-    }
+    /** Returns the lowercase SHA-256 hex digest of [text]; delegates to [Hashing.sha256Hex]. */
+    fun sha256Hex(text: String): String = Hashing.sha256Hex(text)
 }

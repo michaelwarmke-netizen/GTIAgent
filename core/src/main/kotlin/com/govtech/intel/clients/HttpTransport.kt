@@ -1,3 +1,7 @@
+/**
+ * Minimal HTTP transport abstraction and JDK HttpClient implementation with
+ * exponential backoff retries for 429 and 5xx responses.
+ */
 package com.govtech.intel.clients
 
 import kotlinx.coroutines.Dispatchers

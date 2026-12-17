@@ -1,22 +1,22 @@
 plugins {
     application
-    id("com.google.devtools.ksp") version "2.3.6"
+    alias(libs.plugins.ksp)
 }
 
 dependencies {
     implementation(project(":core"))
-    implementation("com.google.adk:google-adk-kotlin-core:2.0.0")
-    implementation("com.google.adk:google-adk-kotlin-webserver:2.0.0")
-    implementation("io.ktor:ktor-server-core:3.5.2")
-    implementation("com.google.genai:google-genai:2.7.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
-    ksp("com.google.adk:google-adk-kotlin-processor:2.0.0")
+    implementation(libs.google.adk.core)
+    implementation(libs.google.adk.webserver)
+    implementation(libs.ktor.server.core)
+    implementation(libs.google.genai)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.coroutines.core)
+    ksp(libs.google.adk.processor)
 
     testImplementation(project(":mcp-server"))
     testImplementation(kotlin("test"))
-    testImplementation("org.junit.jupiter:junit-jupiter:5.12.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation(libs.junit.jupiter)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 application {

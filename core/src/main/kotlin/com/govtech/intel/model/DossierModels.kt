@@ -1,147 +1,15 @@
+/**
+ * Scoring, citation-guardrail, and final dossier output models serialized into
+ * workflow session state and returned to callers.
+ */
 package com.govtech.intel.model
 
 import kotlinx.serialization.Serializable
 
-@Serializable
-enum class LandscapeVerdict {
-    BUILD,
-    PARTNER_TEAM,
-    BUY_INTEGRATE,
-}
-
-@Serializable
-enum class VendorClassification {
-    BUILD,
-    PARTNER_TEAM,
-    BUY_INTEGRATE,
-}
-
-@Serializable
-enum class ClassificationRationale {
-    MATURE_IDV_INCUMBENT,
-    SOLE_SOURCE_IP_PARTNER,
-    SBIR_MILL,
-    INCOMPLETE_DATA,
-    EARLY_STAGE_UNPROVEN,
-}
-
-@Serializable
-enum class MillRiskBand {
-    LOW,
-    MODERATE,
-    HIGH,
-}
-
-@Serializable
-enum class Phase2Window {
-    ACTIVE,
-    RECENT,
-    HISTORICAL,
-    NONE,
-}
-
-@Serializable
-enum class MatchConfidence {
-    HIGH,
-    MEDIUM,
-    UNRESOLVED,
-}
-
-@Serializable
-enum class SourceStatus {
-    VERIFIED_MATCH,
-    VERIFIED_ZERO,
-    AMBIGUOUS_UNRESOLVED,
-    SOURCE_UNAVAILABLE,
-}
-
-@Serializable
-enum class DataCompleteness {
-    COMPLETE,
-    PARTIAL,
-    UNRESOLVED,
-}
-
-@Serializable
-enum class OverallDataStatus {
-    COMPLETE,
-    PARTIAL,
-    DEGRADED,
-}
-
-@Serializable
-enum class CitationSource {
-    SBIR,
-    USPTO,
-    USASPENDING,
-}
-
-@Serializable
-data class VerifiedCitation(
-    val source: CitationSource,
-    val identifier: String,
-    val label: String = "",
-    val amountUsd: Double? = null,
-)
-
-@Serializable
-data class ScopeSpec(
-    val capabilityAreaSummary: String,
-    val semanticQuery: String,
-    val keywords: List<String> = emptyList(),
-    val dodBranches: List<String> = emptyList(),
-    val naicsCodes: List<String> = emptyList(),
-    val pscCodes: List<String> = emptyList(),
-    val inScope: Boolean = true,
-    val rejectionReason: String? = null,
-)
-
-@Serializable
-data class SbirSummary(
-    val totalSbirAwards: Int,
-    val phase1Count: Int,
-    val phase2Count: Int,
-    val totalSbirDollars: Double,
-    val latestPhase2EndDate: String? = null,
-    val latestPhase2AwardDate: String? = null,
-    val latestPhase2AwardYear: Int? = null,
-    val embeddedAwardCount: Int = 0,
-    val intraVendorMeanSim: Double? = null,
-)
-
-@Serializable
-data class IpSummary(
-    val activeGrantedPatents: Int = 0,
-    val expiredGrantedPatents: Int = 0,
-    val pendingApplications: Int = 0,
-    val sourceStatus: SourceStatus = SourceStatus.VERIFIED_ZERO,
-    val matchConfidence: MatchConfidence = MatchConfidence.HIGH,
-)
-
-@Serializable
-data class SpendSummary(
-    val sr3St3Obligations: Double = 0.0,
-    val postPhase2NonSbirDodObligations: Double = 0.0,
-    val activeDodIdv: Boolean = false,
-    val hasProductionTransition: Boolean = false,
-    val sourceStatus: SourceStatus = SourceStatus.VERIFIED_ZERO,
-    val matchConfidence: MatchConfidence = MatchConfidence.HIGH,
-)
-
-@Serializable
-data class VendorEvidence(
-    val vendorId: String,
-    val canonicalName: String,
-    val aliases: List<String> = emptyList(),
-    val duns: String? = null,
-    val uei: String? = null,
-    val isNonSbirIncumbent: Boolean = false,
-    val sbirSummary: SbirSummary,
-    val ipSummary: IpSummary,
-    val spendSummary: SpendSummary,
-    val citations: List<VerifiedCitation> = emptyList(),
-)
-
+/**
+ * Relative weights controlling how the four vendor sub-scores combine into a composite rank.
+ * Weights are normalized to sum to 1.0 before ranking.
+ */
 @Serializable
 data class ScoringWeights(
     val millRiskAvoidance: Double = 0.30,
@@ -149,6 +17,7 @@ data class ScoringWeights(
     val phase2Readiness: Double = 0.25,
     val productionMaturity: Double = 0.20,
 ) {
+    /** Validates non-negativity and returns a copy whose components sum to 1.0. */
     fun normalized(): ScoringWeights {
         require(millRiskAvoidance >= 0.0 && ipStrength >= 0.0 && phase2Readiness >= 0.0 && productionMaturity >= 0.0) {
             "Scoring weights must be non-negative"
@@ -164,10 +33,12 @@ data class ScoringWeights(
     }
 
     companion object {
+        /** Balanced default weights used before any human-in-the-loop adjustment. */
         val DEFAULT = ScoringWeights()
     }
 }
 
+/** Individual 0–100 component scores calculated deterministically for a vendor. */
 @Serializable
 data class VendorSubScores(
     val ipStrength: Int,
@@ -176,6 +47,7 @@ data class VendorSubScores(
     val millRiskAvoidance: Int,
 )
 
+/** Fully scored and ranked vendor profile included inside a [ScoredLandscape] and [Dossier]. */
 @Serializable
 data class DossierVendor(
     val rank: Int,
@@ -202,6 +74,7 @@ data class DossierVendor(
     val citations: List<VerifiedCitation>,
 )
 
+/** Landscape-wide summary of external data availability and any user-facing warning banner. */
 @Serializable
 data class DataCompletenessSummary(
     val overallStatus: OverallDataStatus,
@@ -211,6 +84,7 @@ data class DataCompletenessSummary(
     val bannerMessage: String? = null,
 )
 
+/** Deterministic output of scoring and ranking all discovered vendors for a capability area. */
 @Serializable
 data class ScoredLandscape(
     val landscapeVerdict: LandscapeVerdict,
@@ -221,6 +95,7 @@ data class ScoredLandscape(
     val vendors: List<DossierVendor>,
 )
 
+/** Allow-list of verified identifiers and dollar figures permitted inside generated prose. */
 @Serializable
 data class VerifiedCitationRegistry(
     val sbirIds: Set<String> = emptySet(),
@@ -230,13 +105,7 @@ data class VerifiedCitationRegistry(
     val userInputExemptions: Set<String> = emptySet(),
 )
 
-@Serializable
-enum class VerificationStatus {
-    VERIFIED,
-    VERIFIED_AFTER_RETRY,
-    FALLBACK_TEMPLATE,
-}
-
+/** Audit trail recording how many synthesis attempts ran and any rejected unverified tokens. */
 @Serializable
 data class CitationAudit(
     val verificationStatus: VerificationStatus,
@@ -246,12 +115,14 @@ data class CitationAudit(
     val rejectedTokensByAttempt: List<List<String>> = emptyList(),
 )
 
+/** Synthesized Markdown deep-dive section for a single vendor. */
 @Serializable
 data class VendorNarrative(
     val vendorId: String,
     val citedProfileMarkdown: String,
 )
 
+/** Structured prose output produced by the synthesizer language model and checked by the guardrail. */
 @Serializable
 data class DossierSynthesisOutput(
     val executiveSummary: String,
@@ -260,6 +131,7 @@ data class DossierSynthesisOutput(
     val caveatsMarkdown: String,
     val fullMarkdownNarrative: String,
 ) {
+    /** Returns every narrative text field so citation verification checks the full projection. */
     fun allProseFields(): List<String> = buildList {
         add(executiveSummary)
         add(verdictNarrative)
@@ -269,6 +141,7 @@ data class DossierSynthesisOutput(
     }
 
     companion object {
+        /** Wraps plain Markdown into a [DossierSynthesisOutput] when structured fields are absent. */
         fun fromPlainMarkdown(markdown: String): DossierSynthesisOutput = DossierSynthesisOutput(
             executiveSummary = "",
             verdictNarrative = "",
@@ -279,6 +152,7 @@ data class DossierSynthesisOutput(
     }
 }
 
+/** Final persisted intelligence dossier combining deterministic scores, audit data, and narrative. */
 @Serializable
 data class Dossier(
     val schemaVersion: String = "1.0",

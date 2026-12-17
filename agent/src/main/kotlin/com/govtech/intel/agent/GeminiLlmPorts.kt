@@ -1,8 +1,13 @@
+/**
+ * Google Gemini implementations of the workflow's intake, synthesis, and
+ * human-in-the-loop fallback parsing ports, sharing an injected [Client].
+ */
 package com.govtech.intel.agent
 
 import com.google.genai.Client
 import com.google.genai.types.GenerateContentConfig
 import com.google.genai.types.GenerateContentResponse
+import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.ScopeSpec
 import com.govtech.intel.model.ScoredLandscape
@@ -12,15 +17,16 @@ import com.govtech.intel.observability.TokenCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
+/** Gemini-backed [IntakeLlmPort] using structured JSON response schema enforcement. */
 class GeminiIntakeLlmPort(
-    apiKey: String,
+    private val client: Client,
     private val modelName: String,
     private val onTokens: (TokenCount) -> Unit = {},
 ) : IntakeLlmPort {
-    private val client: Client = Client.builder().apiKey(apiKey).build()
-    private val json = Json { ignoreUnknownKeys = true }
+    /** Convenience constructor creating a dedicated [Client] from an [apiKey]. */
+    constructor(apiKey: String, modelName: String, onTokens: (TokenCount) -> Unit = {}) :
+        this(Client.builder().apiKey(apiKey).build(), modelName, onTokens)
 
     override suspend fun scope(userPrompt: String): ScopeSpec = withContext(Dispatchers.IO) {
         val prompt = """
@@ -40,7 +46,7 @@ class GeminiIntakeLlmPort(
         recordUsage(response, onTokens)
 
         val raw = response.text().orEmpty().trim()
-        runCatching { json.decodeFromString<ScopeSpec>(raw) }.getOrElse {
+        runCatching { AppJson.default.decodeFromString<ScopeSpec>(raw) }.getOrElse {
             ScopeSpec(
                 capabilityAreaSummary = userPrompt.take(200),
                 semanticQuery = userPrompt.take(500),
@@ -51,17 +57,15 @@ class GeminiIntakeLlmPort(
     }
 }
 
+/** Gemini-backed [SynthesizerLlmPort] producing a schema-enforced [DossierSynthesisOutput]. */
 class GeminiSynthesizerLlmPort(
-    apiKey: String,
+    private val client: Client,
     private val modelName: String,
     private val onTokens: (TokenCount) -> Unit = {},
 ) : SynthesizerLlmPort {
-    private val client: Client = Client.builder().apiKey(apiKey).build()
-    private val json = Json {
-        prettyPrint = false
-        encodeDefaults = true
-        ignoreUnknownKeys = true
-    }
+    /** Convenience constructor creating a dedicated [Client] from an [apiKey]. */
+    constructor(apiKey: String, modelName: String, onTokens: (TokenCount) -> Unit = {}) :
+        this(Client.builder().apiKey(apiKey).build(), modelName, onTokens)
 
     override suspend fun synthesize(
         scope: ScopeSpec,
@@ -89,13 +93,13 @@ class GeminiSynthesizerLlmPort(
                6. Caveats, Methodology & Verified Citation Appendix
             $feedbackSection
             SCOPE:
-            ${json.encodeToString(scope)}
+            ${AppJson.withDefaults.encodeToString(scope)}
 
             SCORED LANDSCAPE:
-            ${json.encodeToString(landscape)}
+            ${AppJson.withDefaults.encodeToString(landscape)}
 
             VERIFIED CITATION REGISTRY:
-            ${json.encodeToString(registry)}
+            ${AppJson.withDefaults.encodeToString(registry)}
         """.trimIndent()
 
         val config = GenerateContentConfig.builder()
@@ -106,19 +110,22 @@ class GeminiSynthesizerLlmPort(
         recordUsage(response, onTokens)
 
         val raw = response.text().orEmpty().trim()
-        runCatching { json.decodeFromString<DossierSynthesisOutput>(raw) }
+        runCatching { AppJson.withDefaults.decodeFromString<DossierSynthesisOutput>(raw) }
             .getOrElse { DossierSynthesisOutput.fromPlainMarkdown(raw) }
     }
 }
 
+/** Gemini-backed fallback parser translating free-form user replies into [ScoringWeights]. */
 class GeminiHitlFallbackParser(
-    apiKey: String,
+    private val client: Client,
     private val modelName: String,
     private val onTokens: (TokenCount) -> Unit = {},
 ) {
-    private val client: Client = Client.builder().apiKey(apiKey).build()
-    private val json = Json { ignoreUnknownKeys = true }
+    /** Convenience constructor creating a dedicated [Client] from an [apiKey]. */
+    constructor(apiKey: String, modelName: String, onTokens: (TokenCount) -> Unit = {}) :
+        this(Client.builder().apiKey(apiKey).build(), modelName, onTokens)
 
+    /** Attempts to parse [userText] into normalized [ScoringWeights], returning null on failure. */
     suspend fun parse(userText: String): ScoringWeights? = withContext(Dispatchers.IO) {
         val prompt = """
             Convert the user's ranking preference into non-negative JSON weights for:
@@ -134,7 +141,7 @@ class GeminiHitlFallbackParser(
         recordUsage(response, onTokens)
 
         val raw = response.text().orEmpty().trim()
-        runCatching { json.decodeFromString<ScoringWeights>(raw).normalized() }.getOrNull()
+        runCatching { AppJson.default.decodeFromString<ScoringWeights>(raw).normalized() }.getOrNull()
     }
 }
 
@@ -142,7 +149,5 @@ private fun recordUsage(response: GenerateContentResponse, onTokens: (TokenCount
     val usage = response.usageMetadata().orElse(null) ?: return
     val input = usage.promptTokenCount().orElse(0).toLong()
     val output = usage.candidatesTokenCount().orElse(0).toLong()
-    if (input > 0 || output > 0) {
-        onTokens(TokenCount(inputTokens = input, outputTokens = output))
-    }
+    if (input > 0 || output > 0) onTokens(TokenCount(inputTokens = input, outputTokens = output))
 }

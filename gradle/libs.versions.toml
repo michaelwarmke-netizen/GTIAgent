@@ -1,0 +1,38 @@
+[versions]
+kotlin = "2.3.21"
+ksp = "2.3.6"
+kotlinx-serialization = "1.8.1"
+kotlinx-coroutines = "1.10.2"
+duckdb = "2.0.1.0"
+google-genai = "2.7.0"
+google-adk = "2.0.0"
+commons-csv = "1.13.0"
+slf4j = "2.0.17"
+logback = "1.5.18"
+logstash-encoder = "8.1"
+ktor = "3.5.2"
+mcp-sdk = "0.16.0"
+junit = "5.12.2"
+
+[libraries]
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinx-coroutines" }
+duckdb-jdbc = { module = "org.duckdb:duckdb_jdbc", version.ref = "duckdb" }
+google-genai = { module = "com.google.genai:google-genai", version.ref = "google-genai" }
+google-adk-core = { module = "com.google.adk:google-adk-kotlin-core", version.ref = "google-adk" }
+google-adk-webserver = { module = "com.google.adk:google-adk-kotlin-webserver", version.ref = "google-adk" }
+google-adk-processor = { module = "com.google.adk:google-adk-kotlin-processor", version.ref = "google-adk" }
+commons-csv = { module = "org.apache.commons:commons-csv", version.ref = "commons-csv" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
+logstash-logback-encoder = { module = "net.logstash.logback:logstash-logback-encoder", version.ref = "logstash-encoder" }
+ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
+ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor" }
+mcp-kotlin-sdk = { module = "io.modelcontextprotocol:kotlin-sdk", version.ref = "mcp-sdk" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

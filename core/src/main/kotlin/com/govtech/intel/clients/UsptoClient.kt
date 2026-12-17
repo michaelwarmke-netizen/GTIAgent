@@ -1,45 +1,81 @@
+/**
+ * Client for querying the U.S. Patent and Trademark Office (USPTO) Open Data Portal
+ * to retrieve active granted, expired, and pending patent counts for a company.
+ */
 package com.govtech.intel.clients
 
-import com.govtech.intel.cache.ApiCacheStore
+import com.govtech.intel.cache.ApiCachePort
+import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.CitationSource
 import com.govtech.intel.model.IpSummary
 import com.govtech.intel.model.MatchConfidence
 import com.govtech.intel.model.SourceStatus
 import com.govtech.intel.model.VerifiedCitation
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.Duration
 
+/**
+ * Summary of patent records and verified citations returned by a USPTO lookup.
+ */
 @Serializable
 data class UsptoLookupResult(
     val ipSummary: IpSummary,
     val citations: List<VerifiedCitation>,
-)
+) {
+    companion object {
+        /** Builds an empty result with the given [status] and corresponding match confidence. */
+        fun unavailable(status: SourceStatus = SourceStatus.SOURCE_UNAVAILABLE): UsptoLookupResult =
+            UsptoLookupResult(
+                ipSummary = IpSummary(
+                    sourceStatus = status,
+                    matchConfidence = if (status == SourceStatus.SOURCE_UNAVAILABLE) MatchConfidence.UNRESOLVED else MatchConfidence.HIGH,
+                ),
+                citations = emptyList(),
+            )
+    }
+}
 
+/**
+ * Port interface for looking up U.S. patent records for a single vendor.
+ */
 fun interface UsptoLookupPort {
+    /** Searches patents matching [normalizedName] and an optional [dbaAlias] ("doing business as"). */
     suspend fun lookupVendor(normalizedName: String, dbaAlias: String?): UsptoLookupResult
 }
 
+/**
+ * HTTP client for the USPTO Open Data Portal, enforcing single-flight requests
+ * per API key and caching successful responses for 14 days.
+ */
 class UsptoClient(
-    private val apiKey: String,
-    private val transport: HttpTransport,
-    private val cache: ApiCacheStore? = null,
-    private val noCache: Boolean = false,
-    private val baseUrl: String = "https://api.uspto.gov",
+    apiKey: String,
+    transport: HttpTransport,
+    cache: ApiCachePort? = null,
+    noCache: Boolean = false,
+    baseUrl: String = "https://api.uspto.gov",
 ) : UsptoLookupPort {
-    private val singleFlightMutex = Mutex()
-    private val json = Json { ignoreUnknownKeys = true }
-    private val cacheTtl = Duration.ofDays(14)
+    // USPTO ODP enforces strict concurrency = 1 per API key.
+    private val http = CachedHttpClient(
+        source = "USPTO",
+        baseUrl = baseUrl,
+        transport = transport,
+        cache = cache,
+        noCache = noCache,
+        cacheTtl = Duration.ofDays(14),
+        maxConcurrency = 1,
+        defaultHeaders = mapOf("X-API-KEY" to apiKey, "Accept" to "application/json"),
+    )
 
     override suspend fun lookupVendor(normalizedName: String, dbaAlias: String?): UsptoLookupResult {
-        val terms = listOfNotNull(normalizedName.takeIf { it.isNotBlank() }, dbaAlias?.takeIf { it.isNotBlank() }).distinct()
-        if (terms.isEmpty()) return unavailable(SourceStatus.VERIFIED_ZERO)
+        val terms = listOfNotNull(
+            normalizedName.takeIf { it.isNotBlank() },
+            dbaAlias?.takeIf { it.isNotBlank() },
+        ).distinct()
+        if (terms.isEmpty()) return UsptoLookupResult.unavailable(SourceStatus.VERIFIED_ZERO)
 
         val queryClauses = terms.joinToString(" OR ") { term ->
             val escaped = term.replace("\"", "")
@@ -47,51 +83,17 @@ class UsptoClient(
                 "assignmentBag.assigneeBag.assigneeNameText:\"$escaped\""
         }
         val requestJson = """{"q":"$queryClauses","pagination":{"offset":0,"limit":100},"sort":[{"field":"applicationMetaData.filingDate","order":"Desc"}]}"""
-        val endpoint = "/api/v1/patent/applications/search"
-
-        val cached = cache?.get("USPTO", endpoint, requestJson, noCache)
-        val body = if (cached != null) {
-            cached
-        } else {
-            val response = runCatching {
-                // USPTO ODP enforces strict concurrency = 1 per API key
-                singleFlightMutex.withLock {
-                    transport.send(
-                        HttpRequest(
-                            method = "POST",
-                            url = "$baseUrl$endpoint",
-                            headers = mapOf(
-                                "X-API-KEY" to apiKey,
-                                "Content-Type" to "application/json",
-                                "Accept" to "application/json",
-                            ),
-                            body = requestJson,
-                        ),
-                    )
-                }
-            }.getOrNull() ?: return unavailable(SourceStatus.SOURCE_UNAVAILABLE)
-
-            if (response.statusCode != 200) return unavailable(SourceStatus.SOURCE_UNAVAILABLE)
-            cache?.put("USPTO", endpoint, requestJson, response.statusCode, response.body, cacheTtl)
-            response.body
-        }
+        val body = http.postJson("/api/v1/patent/applications/search", requestJson)
+            ?: return UsptoLookupResult.unavailable(SourceStatus.SOURCE_UNAVAILABLE)
 
         return parseResponse(body, hasDbaFallback = dbaAlias != null)
     }
 
     private fun parseResponse(body: String, hasDbaFallback: Boolean): UsptoLookupResult {
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: return unavailable(SourceStatus.SOURCE_UNAVAILABLE)
+        val root = runCatching { AppJson.default.parseToJsonElement(body).jsonObject }.getOrNull()
+            ?: return UsptoLookupResult.unavailable(SourceStatus.SOURCE_UNAVAILABLE)
         val bag = root["patentFileWrapperDataBag"]?.jsonArray.orEmpty()
-        if (bag.isEmpty()) {
-            return UsptoLookupResult(
-                ipSummary = IpSummary(
-                    sourceStatus = SourceStatus.VERIFIED_ZERO,
-                    matchConfidence = MatchConfidence.HIGH,
-                ),
-                citations = emptyList(),
-            )
-        }
+        if (bag.isEmpty()) return UsptoLookupResult.unavailable(SourceStatus.VERIFIED_ZERO)
 
         var activeGranted = 0
         var expiredGranted = 0
@@ -108,10 +110,6 @@ class UsptoClient(
             val statusCode = meta["applicationStatusCode"]?.jsonPrimitive?.intOrNull
 
             when {
-                patentNumber != null && grantDate != null && statusCode == 150 -> {
-                    activeGranted++
-                    citations.add(VerifiedCitation(CitationSource.USPTO, patentNumber, title))
-                }
                 patentNumber != null && grantDate != null && statusCode == 250 -> {
                     expiredGranted++
                     citations.add(VerifiedCitation(CitationSource.USPTO, patentNumber, "$title (Expired)"))
@@ -141,12 +139,4 @@ class UsptoClient(
             citations = citations.distinctBy { it.identifier },
         )
     }
-
-    private fun unavailable(status: SourceStatus): UsptoLookupResult = UsptoLookupResult(
-        ipSummary = IpSummary(
-            sourceStatus = status,
-            matchConfidence = if (status == SourceStatus.SOURCE_UNAVAILABLE) MatchConfidence.UNRESOLVED else MatchConfidence.HIGH,
-        ),
-        citations = emptyList(),
-    )
 }

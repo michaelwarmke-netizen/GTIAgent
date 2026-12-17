@@ -1,3 +1,7 @@
+/**
+ * Thin CLI entry point that loads environment config and starts the standalone
+ * USPTO patent Model Context Protocol (MCP) server.
+ */
 package com.govtech.intel.mcp
 
 import com.govtech.intel.cache.ApiCacheStore

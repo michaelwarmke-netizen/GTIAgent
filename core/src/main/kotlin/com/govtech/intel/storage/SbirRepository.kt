@@ -1,60 +1,33 @@
+/**
+ * DuckDB implementation of [SbirSearchPort] performing hybrid semantic (cosine
+ * similarity) and keyword search over ingested SBIR/STTR federal R&D awards.
+ */
 package com.govtech.intel.storage
 
 import com.govtech.intel.model.CitationSource
-import com.govtech.intel.model.SbirSummary
 import com.govtech.intel.model.ScopeSpec
 import com.govtech.intel.model.VerifiedCitation
-import kotlinx.serialization.Serializable
 import java.io.Closeable
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.Properties
 
-@Serializable
-data class SbirVendorMatch(
-    val vendorKey: String,
-    val canonicalName: String,
-    val dunsClean: String?,
-    val aliases: List<String>,
-    val totalSbirAwards: Int,
-    val phase1Count: Int,
-    val phase2Count: Int,
-    val totalSbirDollars: Double,
-    val latestPhase2EndDate: String? = null,
-    val latestPhase2AwardDate: String? = null,
-    val latestPhase2AwardYear: Int? = null,
-    val embeddedAwardCount: Int = 0,
-    val intraVendorMeanSim: Double? = null,
-    val relevanceScore: Double,
-    val citations: List<VerifiedCitation>,
-) {
-    fun toSbirSummary(): SbirSummary = SbirSummary(
-        totalSbirAwards = totalSbirAwards,
-        phase1Count = phase1Count,
-        phase2Count = phase2Count,
-        totalSbirDollars = totalSbirDollars,
-        latestPhase2EndDate = latestPhase2EndDate,
-        latestPhase2AwardDate = latestPhase2AwardDate,
-        latestPhase2AwardYear = latestPhase2AwardYear,
-        embeddedAwardCount = embeddedAwardCount,
-        intraVendorMeanSim = intraVendorMeanSim,
+/**
+ * Queries a local DuckDB database (read-only file or injected connection) for candidate vendors.
+ */
+class SbirRepository(
+    private val connection: Connection,
+    private val embeddingModel: String? = null,
+    private val ownsConnection: Boolean = false,
+) : SbirSearchPort, Closeable {
+
+    /** Opens a read-only DuckDB connection to [dbPath]. */
+    constructor(dbPath: Path, embeddingModel: String? = null) : this(
+        connection = openReadOnly(dbPath),
+        embeddingModel = embeddingModel,
+        ownsConnection = true,
     )
-}
-
-fun interface SbirSearchPort {
-    fun searchVendors(scope: ScopeSpec, queryEmbedding: FloatArray?, limit: Int): List<SbirVendorMatch>
-}
-
-class SbirRepository(dbPath: Path) : SbirSearchPort, Closeable {
-    private val connection: Connection
-
-    init {
-        val props = Properties().apply {
-            setProperty("duckdb.read_only", "true")
-        }
-        connection = DriverManager.getConnection("jdbc:duckdb:${dbPath.toAbsolutePath()}", props)
-    }
 
     override fun searchVendors(scope: ScopeSpec, queryEmbedding: FloatArray?, limit: Int): List<SbirVendorMatch> {
         val candidateScores = linkedMapOf<String, Double>()
@@ -65,46 +38,40 @@ class SbirRepository(dbPath: Path) : SbirSearchPort, Closeable {
                 if (sim > current) candidateScores[vendorKey] = sim
             }
         }
-
         collectKeywordCandidates(scope.keywords, limit * 5).forEach { (vendorKey, kwScore) ->
-            val current = candidateScores[vendorKey] ?: 0.0
-            candidateScores[vendorKey] = current + kwScore * 0.25
+            candidateScores[vendorKey] = (candidateScores[vendorKey] ?: 0.0) + kwScore * 0.25
         }
 
-        val topVendorKeys = candidateScores.entries
+        return candidateScores.entries
             .sortedByDescending { it.value }
             .take(limit)
-
-        return topVendorKeys.mapNotNull { (vendorKey, score) ->
-            loadVendorMatch(vendorKey, score)
-        }
+            .mapNotNull { (vendorKey, score) -> loadVendorMatch(vendorKey, score) }
     }
 
     private fun collectSemanticCandidates(queryEmbedding: FloatArray, awardLimit: Int): List<Pair<String, Double>> {
+        val modelClause = if (embeddingModel != null) "AND e.embedding_model = ?" else ""
         val sql = """
             SELECT a.vendor_key,
-                   MAX(1.0 - array_cosine_distance(e.embedding, ?::FLOAT[${queryEmbedding.size}])) AS max_sim
+                   MAX(list_cosine_similarity(e.embedding, ?::FLOAT[])) AS max_sim
             FROM sbir_award_embeddings e
             JOIN sbir_awards a ON a.award_key = e.award_key
+            WHERE e.dimensions = ? $modelClause
             GROUP BY a.vendor_key
             ORDER BY max_sim DESC
             LIMIT ?
         """.trimIndent()
 
-        val boxed = Array(queryEmbedding.size) { idx -> queryEmbedding[idx] }
         val results = mutableListOf<Pair<String, Double>>()
         connection.prepareStatement(sql).use { stmt ->
-            val sqlArray = connection.createArrayOf("FLOAT", boxed)
-            try {
-                stmt.setObject(1, sqlArray)
-                stmt.setInt(2, awardLimit)
+            DuckDbVectors.withFloatArray(connection, queryEmbedding) { sqlArray ->
+                var idx = 1
+                stmt.setObject(idx++, sqlArray)
+                stmt.setInt(idx++, queryEmbedding.size)
+                if (embeddingModel != null) stmt.setString(idx++, embeddingModel)
+                stmt.setInt(idx, awardLimit)
                 stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        results.add(rs.getString(1) to rs.getDouble(2))
-                    }
+                    while (rs.next()) results.add(rs.getString(1) to rs.getDouble(2))
                 }
-            } finally {
-                sqlArray.free()
             }
         }
         return results
@@ -128,15 +95,10 @@ class SbirRepository(dbPath: Path) : SbirSearchPort, Closeable {
 
         val results = mutableListOf<Pair<String, Double>>()
         connection.prepareStatement(sql).use { stmt ->
-            cleaned.forEachIndexed { idx, kw ->
-                stmt.setString(idx + 1, "%$kw%")
-            }
+            cleaned.forEachIndexed { idx, kw -> stmt.setString(idx + 1, "%$kw%") }
             stmt.setInt(cleaned.size + 1, limit)
             stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    val ratio = rs.getDouble(2) / cleaned.size.toDouble()
-                    results.add(rs.getString(1) to ratio)
-                }
+                while (rs.next()) results.add(rs.getString(1) to (rs.getDouble(2) / cleaned.size.toDouble()))
             }
         }
         return results
@@ -156,10 +118,7 @@ class SbirRepository(dbPath: Path) : SbirSearchPort, Closeable {
             stmt.setString(1, vendorKey)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) return null
-                val aliasesCsv = rs.getString("aliases_csv").orEmpty()
-                val aliases = aliasesCsv.split("|").map { it.trim() }.filter { it.isNotEmpty() }
-                val meanSimObj = rs.getObject("intra_vendor_mean_sim")
-                val latestYearObj = rs.getObject("latest_phase2_award_year")
+                val aliases = rs.getString("aliases_csv").orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }
                 return SbirVendorMatch(
                     vendorKey = rs.getString("vendor_key"),
                     canonicalName = rs.getString("canonical_name"),
@@ -171,9 +130,9 @@ class SbirRepository(dbPath: Path) : SbirSearchPort, Closeable {
                     totalSbirDollars = rs.getDouble("total_sbir_dollars"),
                     latestPhase2EndDate = rs.getDate("latest_phase2_end_date")?.toLocalDate()?.toString(),
                     latestPhase2AwardDate = rs.getDate("latest_phase2_award_date")?.toLocalDate()?.toString(),
-                    latestPhase2AwardYear = (latestYearObj as? Number)?.toInt(),
+                    latestPhase2AwardYear = (rs.getObject("latest_phase2_award_year") as? Number)?.toInt(),
                     embeddedAwardCount = rs.getInt("embedded_award_count"),
-                    intraVendorMeanSim = (meanSimObj as? Number)?.toDouble(),
+                    intraVendorMeanSim = (rs.getObject("intra_vendor_mean_sim") as? Number)?.toDouble(),
                     relevanceScore = relevanceScore,
                     citations = loadVendorCitations(vendorKey),
                 )
@@ -199,12 +158,7 @@ class SbirRepository(dbPath: Path) : SbirSearchPort, Closeable {
                         ?: rs.getString("agency_tracking_number")?.takeIf { it.isNotBlank() }
                         ?: continue
                     citations.add(
-                        VerifiedCitation(
-                            source = CitationSource.SBIR,
-                            identifier = id,
-                            label = rs.getString("award_title").orEmpty(),
-                            amountUsd = rs.getDouble("award_amount_usd"),
-                        ),
+                        VerifiedCitation(CitationSource.SBIR, id, rs.getString("award_title").orEmpty(), rs.getDouble("award_amount_usd")),
                     )
                 }
             }
@@ -213,6 +167,13 @@ class SbirRepository(dbPath: Path) : SbirSearchPort, Closeable {
     }
 
     override fun close() {
-        connection.close()
+        if (ownsConnection) connection.close()
+    }
+
+    private companion object {
+        fun openReadOnly(dbPath: Path): Connection {
+            val props = Properties().apply { setProperty("duckdb.read_only", "true") }
+            return DriverManager.getConnection("jdbc:duckdb:${dbPath.toAbsolutePath()}", props)
+        }
     }
 }

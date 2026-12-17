@@ -1,7 +1,11 @@
+/**
+ * Parses human-in-the-loop (HITL) replies during weight review into approval,
+ * normalized weight updates, or a reprompt request.
+ */
 package com.govtech.intel.agent
 
+import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.ScoringWeights
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -17,7 +21,6 @@ class HitlReplyParser(
 ) {
     private val approveTokens = setOf("approve", "approved", "ok", "okay", "continue", "lgtm", "yes", "proceed")
     private val kvRegex = Regex("""([a-zA-Z0-9_]+)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)""")
-    private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun parse(reply: String, currentWeights: ScoringWeights): HitlDecision {
         val trimmed = reply.trim()
@@ -40,7 +43,7 @@ class HitlReplyParser(
 
     private fun parseJsonWeights(trimmed: String, current: ScoringWeights): ScoringWeights? {
         if (!trimmed.startsWith("{")) return null
-        val obj = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return null
+        val obj = runCatching { AppJson.default.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return null
         return applyOverrides(
             entries = obj.mapValues { it.value.jsonPrimitive.doubleOrNull },
             current = current,

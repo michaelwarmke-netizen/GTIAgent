@@ -1,3 +1,7 @@
+/**
+ * Structured, secret-redacted error contract returned by local ADK tools
+ * and the standalone MCP patent server when an invocation fails.
+ */
 package com.govtech.intel.model
 
 import com.govtech.intel.security.SecretRedactor

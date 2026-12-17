@@ -1,3 +1,7 @@
+/**
+ * Deterministic company-name normalization, DUNS identifier validation, and
+ * canonical vendor-key construction for joining records across datasets.
+ */
 package com.govtech.intel.resolution
 
 data class NormalizedCompanyName(

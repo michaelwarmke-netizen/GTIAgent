@@ -1,8 +1,12 @@
+/**
+ * Structured JSON audit logger for workflow node completions, security refusals,
+ * and final run summaries, with secret redaction before output.
+ */
 package com.govtech.intel.observability
 
+import com.govtech.intel.model.AppJson
 import com.govtech.intel.security.SecretRedactor
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.slf4j.MDC
@@ -16,7 +20,7 @@ class AuditLogger(
     private val logger: Logger = LoggerFactory.getLogger("com.govtech.intel.audit"),
     private val sink: ((String) -> Unit)? = null,
 ) {
-    private val json = Json { encodeDefaults = true }
+    private val json = AppJson.withDefaults
 
     fun logNodeCompletion(event: NodeCompletionEvent) {
         val payload = json.encodeToString(event)

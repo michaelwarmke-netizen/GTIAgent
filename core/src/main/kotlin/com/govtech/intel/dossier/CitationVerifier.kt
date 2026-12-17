@@ -1,11 +1,14 @@
+/**
+ * Guardrail scanner that verifies every bracketed citation, bare contract/patent
+ * identifier, and dollar figure in generated Markdown against an allow-list.
+ */
 package com.govtech.intel.dossier
 
-import com.govtech.intel.model.CitationSource
-import com.govtech.intel.model.ScoredLandscape
 import com.govtech.intel.model.VerifiedCitationRegistry
 import java.util.Locale
 import kotlin.math.abs
 
+/** Outcome of scanning a prose block against a [VerifiedCitationRegistry]. */
 data class CitationVerificationResult(
     val passed: Boolean,
     val verifiedIdentifierCount: Int,
@@ -13,62 +16,16 @@ data class CitationVerificationResult(
     val offendingTokens: List<String>,
 )
 
-object VerifiedCitationRegistryBuilder {
-    private val policyThresholdDollars = setOf(0.0, 1_000_000.0, 5_000_000.0)
-    private val promptIdRegex = Regex("""\b[A-Z]{1,4}\d{2,5}[- ]?\d{2}[- ]?[A-Z]{1,2}[- ]?\d{3,5}\b""", RegexOption.IGNORE_CASE)
-    private val dollarRegex = Regex("""\$\d+(?:,\d{3})*(?:\.\d+)?\s*[KMBkmb]?""")
-
-    fun build(landscape: ScoredLandscape, userPrompt: String = ""): VerifiedCitationRegistry {
-        val sbirIds = mutableSetOf<String>()
-        val usptoNumbers = mutableSetOf<String>()
-        val usaSpendingIds = mutableSetOf<String>()
-        val dollars = mutableSetOf<Double>().apply { addAll(policyThresholdDollars) }
-
-        for (vendor in landscape.vendors) {
-            dollars.add(vendor.sbirSummary.totalSbirDollars)
-            dollars.add(vendor.spendSummary.sr3St3Obligations)
-            dollars.add(vendor.spendSummary.postPhase2NonSbirDodObligations)
-
-            for (citation in vendor.citations) {
-                when (citation.source) {
-                    CitationSource.SBIR -> sbirIds.add(citation.identifier)
-                    CitationSource.USPTO -> usptoNumbers.add(citation.identifier)
-                    CitationSource.USASPENDING -> usaSpendingIds.add(citation.identifier)
-                }
-                citation.amountUsd?.let { dollars.add(it) }
-            }
-        }
-
-        if (landscape.vendors.isNotEmpty()) {
-            dollars.add(landscape.vendors.sumOf { it.sbirSummary.totalSbirDollars })
-            dollars.add(landscape.vendors.sumOf { it.spendSummary.sr3St3Obligations })
-            dollars.add(landscape.vendors.sumOf { it.spendSummary.postPhase2NonSbirDodObligations })
-        }
-
-        val exemptions = extractUserPromptExemptions(userPrompt)
-        return VerifiedCitationRegistry(
-            sbirIds = sbirIds,
-            usptoNumbers = usptoNumbers,
-            usaSpendingAwardIds = usaSpendingIds,
-            allowedDollarAmounts = dollars,
-            userInputExemptions = exemptions,
-        )
-    }
-
-    private fun extractUserPromptExemptions(userPrompt: String): Set<String> {
-        if (userPrompt.isBlank()) return emptySet()
-        val ids = promptIdRegex.findAll(userPrompt).map { CitationVerifier.normalizeId(it.value) }
-        val dollars = dollarRegex.findAll(userPrompt).map { CitationVerifier.normalizeDollarToken(it.value) }
-        return (ids + dollars).toSet()
-    }
-}
-
+/**
+ * Checks generated narrative text to prevent fabricated contract numbers, patent IDs, or dollar figures.
+ */
 object CitationVerifier {
     private val bracketTagRegex = Regex("""\[(SBIR|USPTO|USASpending):([^\]]+)]""", RegexOption.IGNORE_CASE)
     private val barePiidRegex = Regex("""\b(?:FA|W9|N0|HQ|HD|SP|GS|NNX)\w{2,4}-?\d{2}-?[A-Z]-?\d{3,5}\b""", RegexOption.IGNORE_CASE)
     private val barePatentRegex = Regex("""\bUS\s?\d{1,2},?\d{3},?\d{3}\s?(?:[AB]\d)?\b""", RegexOption.IGNORE_CASE)
     private val dollarRegex = Regex("""\$\d+(?:,\d{3})*(?:\.\d+)?\s*[KMBkmb]?""")
 
+    /** Scans [markdown] and reports any identifiers or dollar amounts absent from [registry]. */
     fun verify(markdown: String, registry: VerifiedCitationRegistry): CitationVerificationResult {
         val allowedSbir = registry.sbirIds.map(::normalizeId).toSet()
         val allowedUspto = registry.usptoNumbers.map(::normalizeUsptoNumber).toSet()
@@ -95,72 +52,52 @@ object CitationVerifier {
         }
 
         val proseOutsideBrackets = maskRanges(markdown, bracketedSpans)
-
         for (match in barePiidRegex.findAll(proseOutsideBrackets)) {
-            val norm = normalizeId(match.value)
-            if (norm in allAllowedIds) verifiedIds++ else offending.add(match.value)
+            if (normalizeId(match.value) in allAllowedIds) verifiedIds++ else offending.add(match.value)
         }
-
         for (match in barePatentRegex.findAll(proseOutsideBrackets)) {
-            val norm = normalizeUsptoNumber(match.value)
-            if (norm in allowedUspto || normalizeId(match.value) in registry.userInputExemptions) {
-                verifiedIds++
-            } else {
-                offending.add(match.value)
-            }
+            val ok = normalizeUsptoNumber(match.value) in allowedUspto || normalizeId(match.value) in registry.userInputExemptions
+            if (ok) verifiedIds++ else offending.add(match.value)
         }
-
         for (match in dollarRegex.findAll(markdown)) {
             val raw = match.value.trim()
-            val normToken = normalizeDollarToken(raw)
             val parsedUsd = parseDollarToken(raw)
-            val exactMatch = normToken in allowedDollarStrings
-            val toleranceMatch = parsedUsd != null && matchesAllowedAmount(parsedUsd, registry.allowedDollarAmounts)
-            if (exactMatch || toleranceMatch) verifiedDollars++ else offending.add(raw)
+            val ok = normalizeDollarToken(raw) in allowedDollarStrings ||
+                (parsedUsd != null && matchesAllowedAmount(parsedUsd, registry.allowedDollarAmounts))
+            if (ok) verifiedDollars++ else offending.add(raw)
         }
 
-        return CitationVerificationResult(
-            passed = offending.isEmpty(),
-            verifiedIdentifierCount = verifiedIds,
-            verifiedDollarCount = verifiedDollars,
-            offendingTokens = offending.toList(),
-        )
+        return CitationVerificationResult(offending.isEmpty(), verifiedIds, verifiedDollars, offending.toList())
     }
 
+    /** Uppercases [raw] and strips whitespace, hyphens, and commas for identifier matching. */
     fun normalizeId(raw: String): String =
         raw.uppercase(Locale.US).replace(Regex("""[\s\-,]"""), "")
 
-    fun normalizeUsptoNumber(raw: String): String {
-        val stripped = normalizeId(raw)
-            .removePrefix("US")
-            .replace(Regex("""(?:A1|A2|B1|B2)$"""), "")
-        return stripped
-    }
+    /** Normalizes a patent identifier by stripping the optional `US` prefix and kind code suffix. */
+    fun normalizeUsptoNumber(raw: String): String =
+        normalizeId(raw).removePrefix("US").replace(Regex("""(?:A1|A2|B1|B2)$"""), "")
 
+    /** Uppercases a dollar token [raw] and strips whitespace and commas. */
     fun normalizeDollarToken(raw: String): String =
         raw.uppercase(Locale.US).replace(Regex("""[\s,]"""), "")
 
     private fun buildAllowedDollarStrings(amounts: Set<Double>): Set<String> {
         val allowed = mutableSetOf<String>()
         for (amt in amounts) {
-            allowed.add(normalizeDollarToken(formatExact(amt)))
-            if (amt >= 1_000_000_000.0) {
-                val b = amt / 1_000_000_000.0
-                allowed.add(normalizeDollarToken("$${trimTrailingZeros("%.1f".format(Locale.US, b))}B"))
-                allowed.add(normalizeDollarToken("$${trimTrailingZeros("%.2f".format(Locale.US, b))}B"))
-            }
-            if (amt >= 1_000_000.0) {
-                val m = amt / 1_000_000.0
-                allowed.add(normalizeDollarToken("$${trimTrailingZeros("%.1f".format(Locale.US, m))}M"))
-                allowed.add(normalizeDollarToken("$${trimTrailingZeros("%.2f".format(Locale.US, m))}M"))
-            }
-            if (amt >= 1_000.0) {
-                val k = amt / 1_000.0
-                allowed.add(normalizeDollarToken("$${trimTrailingZeros("%.1f".format(Locale.US, k))}K"))
-                allowed.add(normalizeDollarToken("$${trimTrailingZeros("%.2f".format(Locale.US, k))}K"))
-            }
+            allowed.add(normalizeDollarToken("$${"%.0f".format(Locale.US, amt)}"))
+            addScaledVariants(allowed, amt, 1_000_000_000.0, "B")
+            addScaledVariants(allowed, amt, 1_000_000.0, "M")
+            addScaledVariants(allowed, amt, 1_000.0, "K")
         }
         return allowed
+    }
+
+    private fun addScaledVariants(target: MutableSet<String>, amt: Double, divisor: Double, suffix: String) {
+        if (amt < divisor) return
+        val scaled = amt / divisor
+        target.add(normalizeDollarToken("$${trimTrailingZeros("%.1f".format(Locale.US, scaled))}$suffix"))
+        target.add(normalizeDollarToken("$${trimTrailingZeros("%.2f".format(Locale.US, scaled))}$suffix"))
     }
 
     private fun parseDollarToken(raw: String): Double? {
@@ -171,19 +108,13 @@ object CitationVerifier {
             clean.endsWith("K") -> 1_000.0
             else -> 1.0
         }
-        val numStr = clean.trimEnd('K', 'M', 'B')
-        val value = numStr.toDoubleOrNull() ?: return null
-        return value * multiplier
+        return clean.trimEnd('K', 'M', 'B').toDoubleOrNull()?.times(multiplier)
     }
 
     private fun matchesAllowedAmount(parsedUsd: Double, allowedAmounts: Set<Double>): Boolean =
         allowedAmounts.any { allowed ->
-            if (allowed == 0.0) parsedUsd == 0.0
-            else abs(parsedUsd - allowed) / allowed <= 0.01
+            if (allowed == 0.0) parsedUsd == 0.0 else abs(parsedUsd - allowed) / allowed <= 0.01
         }
-
-    private fun formatExact(amount: Double): String =
-        "$${"%.0f".format(Locale.US, amount)}"
 
     private fun trimTrailingZeros(s: String): String =
         if ('.' in s) s.trimEnd('0').trimEnd('.') else s

@@ -1,14 +1,24 @@
+/**
+ * Thin CLI and HTTP server entry point wiring the GTIAgent ADK workflow,
+ * local DuckDB stores, external API clients, and optional `--mock-llm` dev mode.
+ */
 package com.govtech.intel.agent
 
 import com.google.adk.kt.webserver.AdkApiServer
 import com.google.adk.kt.webserver.AdkServerConfig
 import com.google.adk.kt.webserver.dev.AdkDevServer
+import com.google.genai.Client
 import com.govtech.intel.cache.ApiCacheStore
+import com.govtech.intel.clients.HttpRequest
+import com.govtech.intel.clients.HttpTransport
 import com.govtech.intel.clients.JavaHttpTransport
 import com.govtech.intel.clients.UsaSpendingClient
 import com.govtech.intel.clients.UsptoClient
+import com.govtech.intel.clients.UsptoLookupPort
+import com.govtech.intel.clients.UsptoLookupResult
 import com.govtech.intel.config.EnvironmentConfig
 import com.govtech.intel.embedding.GeminiEmbeddingClient
+import com.govtech.intel.model.SourceStatus
 import com.govtech.intel.observability.AuditLogger
 import com.govtech.intel.observability.CacheStatsTracker
 import com.govtech.intel.observability.TokenCount
@@ -20,10 +30,6 @@ import io.ktor.server.application.Application
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
@@ -33,11 +39,8 @@ private class GtiApiServer(
     config: AdkServerConfig,
     private val sbirDbPath: Path,
     private val mcpHealthzUrl: String?,
+    private val healthTransport: HttpTransport = JavaHttpTransport(timeout = Duration.ofSeconds(2), maxRetries = 0),
 ) : AdkApiServer(config) {
-    private val httpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(2))
-        .build()
-
     override fun configure(application: Application) {
         super.configure(application)
         application.routing {
@@ -55,33 +58,23 @@ private class GtiApiServer(
         }
     }
 
-    private fun checkMcpHealth(url: String): Boolean = runCatching {
-        val req = HttpRequest.newBuilder(URI.create(url))
-            .timeout(Duration.ofSeconds(2))
-            .GET()
-            .build()
-        httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 200
-    }.getOrDefault(false)
+    private suspend fun checkMcpHealth(url: String): Boolean =
+        runCatching { healthTransport.send(HttpRequest(method = "GET", url = url)).statusCode == 200 }.getOrDefault(false)
 }
 
+/** Starts either the ADK dev web UI (default) or the headless `--api` server. */
 fun main(args: Array<String>) {
     val devMode = "--api" !in args
-    val noCache = "--no-cache" in args
-    val skipHitl = "--skip-hitl" in args
-    val includeInlineJson = "--inline-json" in args
+    val mockLlm = "--mock-llm" in args
     val directUspto = "--direct-uspto" in args
-    val port = args.indexOf("--port").takeIf { it >= 0 && it + 1 < args.size }?.let { args[it + 1].toInt() }
-        ?: System.getenv("PORT")?.toIntOrNull()
-        ?: 8080
+    val port = resolvePort(args)
 
     val config = EnvironmentConfig.load(
-        noCache = noCache,
-        skipHitl = skipHitl,
-        includeInlineJson = includeInlineJson,
+        noCache = "--no-cache" in args,
+        skipHitl = "--skip-hitl" in args,
+        includeInlineJson = "--inline-json" in args,
     )
-    // Fail fast if pre-built SBIR knowledge base is missing or unreadable
     config.requireReadableSbirDatabase()
-    require(config.geminiApiKey.isNotBlank()) { "GEMINI_API_KEY is required in .env or environment." }
 
     val cacheStatsTracker = CacheStatsTracker()
     val auditLogger = AuditLogger(knownSecrets = config.knownSecrets())
@@ -89,67 +82,83 @@ fun main(args: Array<String>) {
     val hitlTokens = AtomicReference(TokenCount())
     val synthTokens = AtomicReference(TokenCount())
 
-    val sbirRepo = SbirRepository(config.sbirDbPath)
     val apiCache = ApiCacheStore(config.apiCacheDbPath, statsTracker = cacheStatsTracker)
     val httpTransport = JavaHttpTransport()
+    val usptoLookup = buildUsptoLookup(config, directUspto, mockLlm, httpTransport, apiCache)
 
-    val usptoLookup = if (directUspto) {
-        require(config.usptoApiKey.isNotBlank()) { "USPTO_API_KEY is required when running with --direct-uspto." }
-        UsptoClient(config.usptoApiKey, httpTransport, apiCache, noCache = config.noCache)
+    val (intakeLlm, synthesizerLlm, embeddingClient, hitlParser) = if (mockLlm) {
+        LlmBundle(LocalMockIntakeLlmPort(), LocalMockSynthesizerLlmPort(), null, HitlReplyParser())
     } else {
-        require(config.mcpAccessToken.isNotBlank()) {
-            "GTI_MCP_ACCESS_TOKEN is required to connect to gti-patent-mcp-server (or pass --direct-uspto for local direct mode)."
-        }
-        McpPatentClient(
-            serverUrl = config.mcpServerUrl,
-            accessTokenProvider = { config.mcpAccessToken },
-            knownSecrets = config.knownSecrets(),
+        require(config.geminiApiKey.isNotBlank()) { "GEMINI_API_KEY is required in .env or environment (or pass --mock-llm)." }
+        val genaiClient = Client.builder().apiKey(config.geminiApiKey).build()
+        val nlFallback = GeminiHitlFallbackParser(genaiClient, config.intakeModel) { c -> hitlTokens.updateAndGet { it + c } }
+        LlmBundle(
+            intake = GeminiIntakeLlmPort(genaiClient, config.intakeModel) { c -> intakeTokens.updateAndGet { it + c } },
+            synthesizer = GeminiSynthesizerLlmPort(genaiClient, config.synthModel) { c -> synthTokens.updateAndGet { it + c } },
+            embedder = GeminiEmbeddingClient(genaiClient),
+            hitlParser = HitlReplyParser(nlFallback = nlFallback::parse),
         )
     }
 
-    val nlFallback = GeminiHitlFallbackParser(
-        apiKey = config.geminiApiKey,
-        modelName = config.intakeModel,
-        onTokens = { count -> hitlTokens.updateAndGet { it + count } },
-    )
-
+    val sbirRepo = SbirRepository(config.sbirDbPath, embeddingModel = embeddingClient?.modelName)
     val deps = WorkflowDependencies(
-        intakeLlm = GeminiIntakeLlmPort(
-            apiKey = config.geminiApiKey,
-            modelName = config.intakeModel,
-            onTokens = { count -> intakeTokens.updateAndGet { it + count } },
-        ),
+        intakeLlm = intakeLlm,
         sbirSearch = sbirRepo,
-        embeddingClient = GeminiEmbeddingClient(config.geminiApiKey),
+        embeddingClient = embeddingClient,
         usptoLookup = usptoLookup,
         usaSpendingLookup = UsaSpendingClient(httpTransport, apiCache, noCache = config.noCache),
-        synthesizerLlm = GeminiSynthesizerLlmPort(
-            apiKey = config.geminiApiKey,
-            modelName = config.synthModel,
-            onTokens = { count -> synthTokens.updateAndGet { it + count } },
-        ),
-        hitlReplyParser = HitlReplyParser(nlFallback = nlFallback::parse),
+        synthesizerLlm = synthesizerLlm,
+        hitlReplyParser = hitlParser,
         skipHitl = config.skipHitl,
         includeInlineJson = config.includeInlineJson,
         auditLogger = auditLogger,
         cacheStatsTracker = cacheStatsTracker,
-        tokenUsageProvider = {
-            TokenUsage(
-                intakeAgent = intakeTokens.get(),
-                hitlFallbackParser = hitlTokens.get(),
-                synthesizerAgent = synthTokens.get(),
-            )
-        },
+        tokenUsageProvider = { TokenUsage(intakeTokens.get(), hitlTokens.get(), synthTokens.get()) },
         knownSecrets = config.knownSecrets(),
     )
 
     val app = GovTechWorkflowFactory.createApp(deps, appName = "govtech-market-gap")
-
     val serverConfig = AdkServerConfig.inMemory(app, port)
-    val mcpHealthzUrl = if (directUspto) null else config.mcpServerUrl.removeSuffix("/mcp") + "/healthz"
+    val mcpHealthzUrl = if (directUspto || (mockLlm && config.mcpAccessToken.isBlank())) null else config.mcpServerUrl.removeSuffix("/mcp") + "/healthz"
     if (devMode) {
         AdkDevServer(serverConfig).start(wait = true)
     } else {
         GtiApiServer(serverConfig, config.sbirDbPath, mcpHealthzUrl).start(wait = true)
     }
+}
+
+private data class LlmBundle(
+    val intake: IntakeLlmPort,
+    val synthesizer: SynthesizerLlmPort,
+    val embedder: GeminiEmbeddingClient?,
+    val hitlParser: HitlReplyParser,
+)
+
+private fun buildUsptoLookup(
+    config: EnvironmentConfig,
+    directUspto: Boolean,
+    mockLlm: Boolean,
+    httpTransport: HttpTransport,
+    apiCache: ApiCacheStore,
+): UsptoLookupPort {
+    if (directUspto) {
+        require(config.usptoApiKey.isNotBlank()) { "USPTO_API_KEY is required when running with --direct-uspto." }
+        return UsptoClient(config.usptoApiKey, httpTransport, apiCache, noCache = config.noCache)
+    }
+    if (mockLlm && config.mcpAccessToken.isBlank()) {
+        return UsptoLookupPort { _, _ -> UsptoLookupResult.unavailable(SourceStatus.VERIFIED_ZERO) }
+    }
+    require(config.mcpAccessToken.isNotBlank()) {
+        "GTI_MCP_ACCESS_TOKEN is required to connect to gti-patent-mcp-server (or pass --direct-uspto for local direct mode)."
+    }
+    return McpPatentClient(config.mcpServerUrl, { config.mcpAccessToken }, knownSecrets = config.knownSecrets())
+}
+
+private fun resolvePort(args: Array<String>): Int {
+    val idx = args.indexOf("--port")
+    if (idx >= 0) {
+        require(idx + 1 < args.size) { "Missing value for CLI flag '--port'." }
+        return args[idx + 1].toInt()
+    }
+    return System.getenv("PORT")?.toIntOrNull() ?: 8080
 }

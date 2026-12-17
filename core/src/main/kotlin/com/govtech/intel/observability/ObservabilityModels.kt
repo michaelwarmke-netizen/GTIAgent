@@ -1,3 +1,7 @@
+/**
+ * Telemetry and audit-record models capturing token usage, cache hit counters,
+ * MCP call latencies, node durations, and end-of-run summaries.
+ */
 package com.govtech.intel.observability
 
 import com.govtech.intel.model.OverallDataStatus

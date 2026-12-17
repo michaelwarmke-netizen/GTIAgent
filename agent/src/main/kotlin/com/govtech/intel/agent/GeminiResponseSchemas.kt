@@ -1,3 +1,7 @@
+/**
+ * Google GenAI response-schema definitions enforcing structured JSON outputs
+ * for intake scoping, weight parsing, and dossier synthesis.
+ */
 package com.govtech.intel.agent
 
 import com.google.genai.types.Schema
