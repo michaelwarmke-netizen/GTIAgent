@@ -56,6 +56,16 @@ class AuditLogger(
         return event
     }
 
+    fun logModelFailover(event: ModelFailoverEvent) {
+        val sanitized = event.copy(reason = SecretRedactor.sanitizeSummary(event.reason, knownSecrets))
+        emitStructured(sanitized.eventType, sanitized.traceId, sanitized.sessionId, sanitized.operation, json.encodeToString(sanitized))
+    }
+
+    fun logModelFailure(event: ModelFailureEvent) {
+        val sanitized = event.copy(reason = SecretRedactor.sanitizeSummary(event.reason, knownSecrets))
+        emitStructured(sanitized.eventType, sanitized.traceId, sanitized.sessionId, sanitized.operation, json.encodeToString(sanitized))
+    }
+
     fun logRunAudit(record: RunAuditRecord): RunAuditRecord {
         val sanitized = record.copy(
             capabilityAreaSummary = SecretRedactor.sanitizeSummary(record.capabilityAreaSummary, knownSecrets),

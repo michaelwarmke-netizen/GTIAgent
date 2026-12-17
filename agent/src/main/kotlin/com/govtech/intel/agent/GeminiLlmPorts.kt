@@ -7,6 +7,7 @@ package com.govtech.intel.agent
 import com.google.genai.Client
 import com.google.genai.types.GenerateContentConfig
 import com.google.genai.types.GenerateContentResponse
+import com.govtech.intel.config.EnvironmentConfig
 import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.ScopeSpec
@@ -14,7 +15,9 @@ import com.govtech.intel.model.ScoredLandscape
 import com.govtech.intel.model.ScoringWeights
 import com.govtech.intel.model.VerifiedCitationRegistry
 import com.govtech.intel.observability.TokenCount
+import com.govtech.intel.resilience.GenAiClientFactory
 import com.govtech.intel.storage.DocumentChunkMatch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -23,11 +26,13 @@ import kotlinx.serialization.encodeToString
 class GeminiIntakeLlmPort(
     private val client: Client,
     private val modelName: String,
+    private val fallbackModel: String? = EnvironmentConfig.DEFAULT_FALLBACK_MODEL,
+    private val modelCaller: ResilientModelCaller = ResilientModelCaller(),
     private val onTokens: (TokenCount) -> Unit = {},
 ) : IntakeLlmPort {
-    /** Convenience constructor creating a dedicated [Client] from an [apiKey]. */
+    /** Convenience constructor creating a dedicated [Client] with SDK retries disabled. */
     constructor(apiKey: String, modelName: String, onTokens: (TokenCount) -> Unit = {}) :
-        this(Client.builder().apiKey(apiKey).build(), modelName, onTokens)
+        this(GenAiClientFactory.create(apiKey), modelName, onTokens = onTokens)
 
     override suspend fun scope(userPrompt: String): ScopeSpec = withContext(Dispatchers.IO) {
         val prompt = """
@@ -43,7 +48,9 @@ class GeminiIntakeLlmPort(
             .responseMimeType("application/json")
             .responseSchema(GeminiResponseSchemas.scopeSpecSchema())
             .build()
-        val response = client.models.generateContent(modelName, prompt, config)
+        val response = modelCaller.execute("intake_agent", modelName, fallbackModel) { model ->
+            client.models.generateContent(model, prompt, config)
+        }
         recordUsage(response, onTokens)
 
         val raw = response.text().orEmpty().trim()
@@ -62,11 +69,13 @@ class GeminiIntakeLlmPort(
 class GeminiSynthesizerLlmPort(
     private val client: Client,
     private val modelName: String,
+    private val fallbackModel: String? = EnvironmentConfig.DEFAULT_FALLBACK_MODEL,
+    private val modelCaller: ResilientModelCaller = ResilientModelCaller(),
     private val onTokens: (TokenCount) -> Unit = {},
 ) : SynthesizerLlmPort {
-    /** Convenience constructor creating a dedicated [Client] from an [apiKey]. */
+    /** Convenience constructor creating a dedicated [Client] with SDK retries disabled. */
     constructor(apiKey: String, modelName: String, onTokens: (TokenCount) -> Unit = {}) :
-        this(Client.builder().apiKey(apiKey).build(), modelName, onTokens)
+        this(GenAiClientFactory.create(apiKey), modelName, onTokens = onTokens)
 
     override suspend fun synthesize(
         scope: ScopeSpec,
@@ -124,7 +133,9 @@ class GeminiSynthesizerLlmPort(
             .responseMimeType("application/json")
             .responseSchema(GeminiResponseSchemas.dossierSynthesisOutputSchema())
             .build()
-        val response = client.models.generateContent(modelName, prompt, config)
+        val response = modelCaller.execute("synthesizer_agent", modelName, fallbackModel) { model ->
+            client.models.generateContent(model, prompt, config)
+        }
         recordUsage(response, onTokens)
 
         val raw = response.text().orEmpty().trim()
@@ -137,11 +148,13 @@ class GeminiSynthesizerLlmPort(
 class GeminiHitlFallbackParser(
     private val client: Client,
     private val modelName: String,
+    private val fallbackModel: String? = EnvironmentConfig.DEFAULT_FALLBACK_MODEL,
+    private val modelCaller: ResilientModelCaller = ResilientModelCaller(),
     private val onTokens: (TokenCount) -> Unit = {},
 ) {
-    /** Convenience constructor creating a dedicated [Client] from an [apiKey]. */
+    /** Convenience constructor creating a dedicated [Client] with SDK retries disabled. */
     constructor(apiKey: String, modelName: String, onTokens: (TokenCount) -> Unit = {}) :
-        this(Client.builder().apiKey(apiKey).build(), modelName, onTokens)
+        this(GenAiClientFactory.create(apiKey), modelName, onTokens = onTokens)
 
     /** Attempts to parse [userText] into normalized [ScoringWeights], returning null on failure. */
     suspend fun parse(userText: String): ScoringWeights? = withContext(Dispatchers.IO) {
@@ -154,8 +167,15 @@ class GeminiHitlFallbackParser(
             .responseMimeType("application/json")
             .responseSchema(GeminiResponseSchemas.scoringWeightsSchema())
             .build()
-        val response = runCatching { client.models.generateContent(modelName, prompt, config) }.getOrNull()
-            ?: return@withContext null
+        val response = try {
+            modelCaller.execute("hitl_fallback_parser", modelName, fallbackModel) { model ->
+                client.models.generateContent(model, prompt, config)
+            }
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (_: Exception) {
+            return@withContext null
+        }
         recordUsage(response, onTokens)
 
         val raw = response.text().orEmpty().trim()

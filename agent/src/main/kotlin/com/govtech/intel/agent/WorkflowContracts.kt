@@ -125,4 +125,5 @@ object SessionKeys {
     const val CITATION_AUDIT = "_citation_audit"
     const val NODE_LATENCIES = "_node_latencies"
     const val MCP_CALLS = "_mcp_calls"
+    const val WORKFLOW_ERROR = "_workflow_error"
 }

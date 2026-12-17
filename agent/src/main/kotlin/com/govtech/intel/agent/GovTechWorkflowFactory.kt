@@ -63,12 +63,14 @@ object GovTechWorkflowFactory {
         val citationNode = SynthesisNodes.buildCitationVerificationNode(deps)
         val fallbackNode = SynthesisNodes.buildFallbackRendererNode(deps)
         val assemblerNode = SynthesisNodes.buildDossierAssemblerNode(deps)
+        val llmErrorNode = SynthesisNodes.buildLlmErrorNode(deps)
 
         return workflow("govtech-market-gap") {
             Start.then(intakeNode)
 
             intakeNode.on("out_of_scope").then(refusalNode)
             intakeNode.on("in_scope").then(sbirNode)
+            intakeNode.on("llm_error").then(llmErrorNode)
 
             sbirNode.then(usptoNode, usaSpendingNode, documentNode).joinTo(enrichmentJoin)
             enrichmentJoin.then(scoringNode)
@@ -80,7 +82,8 @@ object GovTechWorkflowFactory {
             hitlReviewNode.on("rescore").then(rescoreNode)
             rescoreNode.then(hitlReviewNode)
 
-            synthesizerNode.then(citationNode)
+            synthesizerNode.on("ok").then(citationNode)
+            synthesizerNode.on("llm_error").then(llmErrorNode)
             citationNode.on("retry").then(synthesizerNode)
             citationNode.on("fallback").then(fallbackNode)
             fallbackNode.then(assemblerNode)

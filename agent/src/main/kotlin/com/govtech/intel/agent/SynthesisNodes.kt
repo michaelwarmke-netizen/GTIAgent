@@ -23,6 +23,11 @@ import com.govtech.intel.model.ScopeSpec
 import com.govtech.intel.model.ScoredLandscape
 import com.govtech.intel.model.VerificationStatus
 import com.govtech.intel.model.VerifiedCitationRegistry
+import com.govtech.intel.observability.ModelFailureEvent
+import com.govtech.intel.resilience.LlmCallException
+import com.govtech.intel.resilience.RetryClassifier
+import com.govtech.intel.security.SecretRedactor
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 
 internal object SynthesisNodes {
@@ -37,11 +42,36 @@ internal object SynthesisNodes {
                 val feedback = context.state[SessionKeys.SYNTH_FEEDBACK]?.toString()?.takeIf { it.isNotBlank() }
                 val docIntel = readOptionalJsonState<DocumentIntel>(context, SessionKeys.DOCUMENT_INTEL)
 
-                val synthesis = deps.synthesizerLlm.synthesizeWithDocuments(
-                    scope, landscape, registry, feedback, docIntel?.chunks.orEmpty(),
-                )
+                val synthesis = try {
+                    deps.synthesizerLlm.synthesizeWithDocuments(
+                        scope, landscape, registry, feedback, docIntel?.chunks.orEmpty(),
+                    )
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    val msg = if (ex is LlmCallException) ex.redactedUserMessage else {
+                        val reason = SecretRedactor.sanitizeSummary(RetryClassifier.describe(ex), deps.knownSecrets)
+                        deps.auditLogger?.logModelFailure(
+                            ModelFailureEvent(
+                                traceId = context.invocationId,
+                                sessionId = context.session.key.id ?: "unknown",
+                                operation = "synthesizer_agent",
+                                primaryModel = "synthesizer",
+                                fallbackModel = null,
+                                attempts = 1,
+                                retriable = RetryClassifier.isRetriable(ex),
+                                reason = reason,
+                            ),
+                        )
+                        SecretRedactor.redact("**Error — Language Model Call Failed (synthesizer_agent):** $reason", deps.knownSecrets)
+                    }
+                    context.updateState(SessionKeys.WORKFLOW_ERROR, msg)
+                    context.routes = listOf(Route.Tag("llm_error"))
+                    return@timedNode DossierSynthesisOutput.fromPlainMarkdown(msg)
+                }
                 context.updateState(SessionKeys.SYNTH_PROJECTION, AppJson.withDefaults.encodeToString(synthesis))
                 context.updateState(SessionKeys.SYNTH_DRAFT, synthesis.fullMarkdownNarrative)
+                context.routes = listOf(Route.Tag("ok"))
                 synthesis
             }
         }
@@ -129,6 +159,16 @@ internal object SynthesisNodes {
                 emit(Content.fromText("model", assembled.chatOutput))
                 assembled.chatOutput
             }
+        }
+
+    /** Terminal node emitting the prominent, secret-redacted LLM error message without running fallback rendering. */
+    fun buildLlmErrorNode(deps: WorkflowDependencies): Node =
+        node<Any?, String>("llm_error_terminal") { context, _ ->
+            val raw = context.state[SessionKeys.WORKFLOW_ERROR]?.toString()
+                ?: "**Error — Language Model Call Failed:** Unable to complete the request."
+            val redacted = SecretRedactor.redact(raw, deps.knownSecrets)
+            emit(Content.fromText("model", redacted))
+            redacted
         }
 
     private fun buildCorrectionFeedback(offending: List<String>, registry: VerifiedCitationRegistry): String =

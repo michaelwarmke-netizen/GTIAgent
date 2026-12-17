@@ -15,8 +15,13 @@ import com.govtech.intel.agent.WorkflowStateHelpers.timedNode
 import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.ScopeSpec
 import com.govtech.intel.observability.CacheStats
+import com.govtech.intel.observability.ModelFailureEvent
 import com.govtech.intel.observability.RunAuditRecord
+import com.govtech.intel.resilience.LlmCallException
+import com.govtech.intel.resilience.RetryClassifier
 import com.govtech.intel.security.Hashing
+import com.govtech.intel.security.SecretRedactor
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 
 internal object IntakeAndDiscoveryNodes {
@@ -26,7 +31,31 @@ internal object IntakeAndDiscoveryNodes {
                 val rawPrompt = context.userContent?.text().orEmpty().take(maxPromptChars)
                 context.updateState(SessionKeys.USER_PROMPT, rawPrompt)
 
-                val spec = deps.intakeLlm.scope(rawPrompt)
+                val spec = try {
+                    deps.intakeLlm.scope(rawPrompt)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    val msg = if (ex is LlmCallException) ex.redactedUserMessage else {
+                        val reason = SecretRedactor.sanitizeSummary(RetryClassifier.describe(ex), deps.knownSecrets)
+                        deps.auditLogger?.logModelFailure(
+                            ModelFailureEvent(
+                                traceId = context.invocationId,
+                                sessionId = context.session.key.id ?: "unknown",
+                                operation = "intake_agent",
+                                primaryModel = "intake",
+                                fallbackModel = null,
+                                attempts = 1,
+                                retriable = RetryClassifier.isRetriable(ex),
+                                reason = reason,
+                            ),
+                        )
+                        SecretRedactor.redact("**Error — Language Model Call Failed (intake_agent):** $reason", deps.knownSecrets)
+                    }
+                    context.updateState(SessionKeys.WORKFLOW_ERROR, msg)
+                    context.routes = listOf(Route.Tag("llm_error"))
+                    return@timedNode ScopeSpec("", "", emptyList(), inScope = false, rejectionReason = msg)
+                }
                 context.updateState(SessionKeys.SCOPE_SPEC, AppJson.withDefaults.encodeToString(spec))
                 context.routes = listOf(Route.Tag(if (spec.inScope) "in_scope" else "out_of_scope"))
                 spec

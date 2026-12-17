@@ -23,6 +23,7 @@ import com.govtech.intel.observability.AuditLogger
 import com.govtech.intel.observability.CacheStatsTracker
 import com.govtech.intel.observability.TokenCount
 import com.govtech.intel.observability.TokenUsage
+import com.govtech.intel.resilience.GenAiClientFactory
 import com.govtech.intel.storage.DocumentRepository
 import com.govtech.intel.storage.SbirRepository
 import io.ktor.http.ContentType
@@ -91,11 +92,18 @@ fun main(args: Array<String>) {
         LlmBundle(LocalMockIntakeLlmPort(), LocalMockSynthesizerLlmPort(), null, HitlReplyParser())
     } else {
         require(config.geminiApiKey.isNotBlank()) { "GEMINI_API_KEY is required in .env or environment (or pass --mock-llm)." }
-        val genaiClient = Client.builder().apiKey(config.geminiApiKey).build()
-        val nlFallback = GeminiHitlFallbackParser(genaiClient, config.intakeModel) { c -> hitlTokens.updateAndGet { it + c } }
+        val genaiClient = GenAiClientFactory.create(config.geminiApiKey)
+        val modelCaller = ResilientModelCaller(auditLogger = auditLogger, knownSecrets = config.knownSecrets())
+        val nlFallback = GeminiHitlFallbackParser(genaiClient, config.intakeModel, config.intakeFallbackModel, modelCaller) { c ->
+            hitlTokens.updateAndGet { it + c }
+        }
         LlmBundle(
-            intake = GeminiIntakeLlmPort(genaiClient, config.intakeModel) { c -> intakeTokens.updateAndGet { it + c } },
-            synthesizer = GeminiSynthesizerLlmPort(genaiClient, config.synthModel) { c -> synthTokens.updateAndGet { it + c } },
+            intake = GeminiIntakeLlmPort(genaiClient, config.intakeModel, config.intakeFallbackModel, modelCaller) { c ->
+                intakeTokens.updateAndGet { it + c }
+            },
+            synthesizer = GeminiSynthesizerLlmPort(genaiClient, config.synthModel, config.synthFallbackModel, modelCaller) { c ->
+                synthTokens.updateAndGet { it + c }
+            },
             embedder = GeminiEmbeddingClient(genaiClient),
             hitlParser = HitlReplyParser(nlFallback = nlFallback::parse),
         )

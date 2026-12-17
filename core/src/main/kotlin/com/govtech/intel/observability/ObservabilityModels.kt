@@ -83,6 +83,31 @@ data class SecurityRefusalEvent(
 )
 
 @Serializable
+data class ModelFailoverEvent(
+    val eventType: String = "MODEL_FAILOVER",
+    val traceId: String,
+    val sessionId: String,
+    val operation: String,
+    val primaryModel: String,
+    val fallbackModel: String,
+    val primaryAttempts: Int,
+    val reason: String,
+)
+
+@Serializable
+data class ModelFailureEvent(
+    val eventType: String = "MODEL_FAILURE",
+    val traceId: String,
+    val sessionId: String,
+    val operation: String,
+    val primaryModel: String,
+    val fallbackModel: String?,
+    val attempts: Int,
+    val retriable: Boolean,
+    val reason: String,
+)
+
+@Serializable
 data class RunAuditRecord(
     val eventType: String = "RUN_AUDIT",
     val sessionId: String,
