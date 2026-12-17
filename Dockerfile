@@ -26,8 +26,9 @@ RUN groupadd --system gti && useradd --system --gid gti --create-home gti \
 COPY --from=builder --chown=gti:gti /src/agent/build/install/agent /app/agent
 COPY --from=builder --chown=gti:gti /src/mcp-server/build/install/mcp-server /app/mcp-server
 
-# Optional: bake pre-built read-only SBIR DuckDB database into image (or mount via GCS and set GTI_SBIR_DB_PATH)
-COPY --chown=gti:gti data/sbir_intel.duckdb* /app/data/
+# Optional: bake pre-built read-only SBIR DuckDB database into image (or mount via GCS and set GTI_SBIR_DB_PATH).
+# Including data/.gitkeep ensures COPY succeeds in clean checkouts where sbir_intel.duckdb is absent.
+COPY --chown=gti:gti data/.gitkeep data/sbir_intel.duckdb* /app/data/
 
 USER gti
 

@@ -1,0 +1,129 @@
+# Local-first Google Cloud Build CI pipeline for GTIAgent.
+# By default runs unit tests (including the 200-line file convention check),
+# offline integration tests, offline smoke evals, and a container image build.
+# All cost-bearing or mutating steps (fullEval, liveEval, image push, Cloud Run
+# deploy) are opt-in via substitutions defaulting to "false".
+#
+# Note: No top-level `images:` field is declared because Cloud Build would push
+# listed images unconditionally. Image push is controlled by `_PUSH_IMAGE`.
+
+substitutions:
+  _REGION: "us-central1"
+  _ARTIFACT_REPO: "gti-agent"
+  _IMAGE_NAME: "gti-agent"
+  _IMAGE_TAG: "ci"
+  _RUN_FULL_EVAL: "false"
+  _FULL_EVAL_MIN_SCORE: ""
+  _RUN_LIVE_EVAL: "false"
+  _PUSH_IMAGE: "false"
+  _DEPLOY_CLOUD_RUN: "false"
+  _GEMINI_API_KEY_SECRET: "gti-gemini-api-key"
+  _USPTO_API_KEY_SECRET: "gti-uspto-api-key"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  env:
+    - "GRADLE_USER_HOME=/workspace/.gradle-cache"
+
+steps:
+  - id: unit-tests
+    name: "eclipse-temurin:21-jdk"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        chmod +x ./gradlew
+        ./gradlew test --no-daemon
+
+  - id: integration-test
+    name: "eclipse-temurin:21-jdk"
+    waitFor: ["unit-tests"]
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - "./gradlew integrationTest --no-daemon"
+
+  - id: smoke-eval
+    name: "eclipse-temurin:21-jdk"
+    waitFor: ["unit-tests"]
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - "./gradlew smokeEval --no-daemon"
+
+  - id: full-eval
+    name: "eclipse-temurin:21-jdk"
+    waitFor: ["smoke-eval"]
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [ "${_RUN_FULL_EVAL}" != "true" ]; then
+          echo "Skipping fullEval (_RUN_FULL_EVAL=${_RUN_FULL_EVAL})."
+          exit 0
+        fi
+        EXTRA_ARGS=""
+        if [ -n "${_FULL_EVAL_MIN_SCORE}" ]; then
+          EXTRA_ARGS="-PfullEvalMinScore=${_FULL_EVAL_MIN_SCORE}"
+        fi
+        ./gradlew fullEval $${EXTRA_ARGS} --no-daemon
+
+  - id: live-eval
+    name: "gcr.io/google.com/cloudsdktool/cloud-sdk:slim"
+    waitFor: ["smoke-eval"]
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [ "${_RUN_LIVE_EVAL}" != "true" ]; then
+          echo "Skipping liveEval (_RUN_LIVE_EVAL=${_RUN_LIVE_EVAL})."
+          exit 0
+        fi
+        apt-get update -qq && apt-get install -y -qq openjdk-21-jdk-headless >/dev/null
+        export GEMINI_API_KEY="$$(gcloud secrets versions access latest --secret=${_GEMINI_API_KEY_SECRET})"
+        export USPTO_API_KEY="$$(gcloud secrets versions access latest --secret=${_USPTO_API_KEY_SECRET})"
+        ./gradlew liveEval --no-daemon
+
+  - id: docker-build
+    name: "gcr.io/cloud-builders/docker"
+    waitFor: ["unit-tests", "integration-test", "smoke-eval"]
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        mkdir -p data
+        touch data/.gitkeep
+        docker build -t "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_ARTIFACT_REPO}/${_IMAGE_NAME}:${_IMAGE_TAG}" .
+
+  - id: docker-push
+    name: "gcr.io/cloud-builders/docker"
+    waitFor: ["docker-build"]
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [ "${_PUSH_IMAGE}" != "true" ]; then
+          echo "Skipping docker push (_PUSH_IMAGE=${_PUSH_IMAGE})."
+          exit 0
+        fi
+        docker push "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_ARTIFACT_REPO}/${_IMAGE_NAME}:${_IMAGE_TAG}"
+
+  - id: deploy-cloud-run
+    name: "gcr.io/google.com/cloudsdktool/cloud-sdk:slim"
+    waitFor: ["docker-push"]
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [ "${_DEPLOY_CLOUD_RUN}" != "true" ]; then
+          echo "Skipping Cloud Run deployment (_DEPLOY_CLOUD_RUN=${_DEPLOY_CLOUD_RUN})."
+          exit 0
+        fi
+        if [ "${_PUSH_IMAGE}" != "true" ]; then
+          echo "ERROR: _DEPLOY_CLOUD_RUN=true requires _PUSH_IMAGE=true."
+          exit 1
+        fi
+        IMAGE_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_ARTIFACT_REPO}/${_IMAGE_NAME}:${_IMAGE_TAG}"
+        sed -e "s|REGION-docker.pkg.dev/PROJECT_ID/gti-agent/gti-agent:v1|$${IMAGE_URI}|g" \
+          deploy/cloud-run-service.yaml > /tmp/cloud-run-service.rendered.yaml
+        gcloud run services replace /tmp/cloud-run-service.rendered.yaml --region="${_REGION}"

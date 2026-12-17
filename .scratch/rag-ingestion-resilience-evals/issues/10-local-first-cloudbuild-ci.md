@@ -4,11 +4,11 @@
 
 **Blocked by:** 08: Full-stack mocked-LLM integration test suite (`integrationTest`), 09: High-signal offline smoke eval (`smokeEval`) and scored comprehensive eval (`fullEval`)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] A Cloud Build configuration at the repository root uses a JDK 21 container image matching the project's JVM target and executes ordered stages: unit tests and convention checks, `integrationTest`, `smokeEval`, and container image build verification
-- [ ] Container image build verification succeeds in a clean repository checkout where the gitignored local DuckDB database file is absent (adjusting the build step or Dockerfile copy handling cleanly without breaking optional baked-in databases)
-- [ ] Image push, Cloud Run deployment (referencing the existing Cloud Run service manifest), `fullEval`, and `liveEval` are all gated behind opt-in substitution variables that default to disabled (`false`)
-- [ ] No real GCP project IDs, secrets, or credentials are hardcoded; any optional live-eval or deploy step references substitutions or Secret Manager names cleanly
-- [ ] Documentation is updated with brief instructions on running the equivalent CI checks locally and what each substitution controls
-- [ ] YAML syntax is validated locally, and the container image build is verified locally if Docker is available (or clearly noted if Docker is not installed)
+- [x] A Cloud Build configuration at the repository root uses a JDK 21 container image matching the project's JVM target and executes ordered stages: unit tests and convention checks, `integrationTest`, `smokeEval`, and container image build verification
+- [x] Container image build verification succeeds in a clean repository checkout where the gitignored local DuckDB database file is absent (adjusting the build step or Dockerfile copy handling cleanly without breaking optional baked-in databases)
+- [x] Image push, Cloud Run deployment (referencing the existing Cloud Run service manifest), `fullEval`, and `liveEval` are all gated behind opt-in substitution variables that default to disabled (`false`)
+- [x] No real GCP project IDs, secrets, or credentials are hardcoded; any optional live-eval or deploy step references substitutions or Secret Manager names cleanly
+- [x] Documentation is updated with brief instructions on running the equivalent CI checks locally and what each substitution controls
+- [x] YAML syntax is validated locally, and the container image build is verified locally if Docker is available (or clearly noted if Docker is not installed)

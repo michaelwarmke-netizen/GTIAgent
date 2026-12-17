@@ -9,4 +9,6 @@
 build
 data/raw
 data/api_cache.duckdb*
+data/mcp_api_cache.duckdb*
+data/*.duckdb.wal
 *.log

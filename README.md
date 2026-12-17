@@ -175,6 +175,27 @@ You do **not** need a `USPTO_API_KEY` to try the agent or run the test and evalu
 ### Cloud Run Deployment
 GTIAgent is packaged for **Google Cloud Run** as a two-container sidecar service (`Dockerfile` + `deploy/cloud-run-service.yaml`) using glibc-based `eclipse-temurin:21-jre`, with `USPTO_API_KEY` isolated strictly to the `gti-patent-mcp-server` sidecar. See [docs/deployment-cloud-run.md](docs/deployment-cloud-run.md) for the full architecture, Secret Manager setup, and `gcloud` deployment commands.
 
+### Local-First CI (`cloudbuild.yaml`)
+[cloudbuild.yaml](cloudbuild.yaml) defines the ordered Google Cloud Build pipeline using `eclipse-temurin:21-jdk`. Run the same default checks locally at $0 with no API keys:
+
+```bash
+./gradlew test               # Unit tests, golden evals, and 200-line file-length convention test
+./gradlew integrationTest    # Full-stack offline mocked-LLM integration tests
+./gradlew smokeEval          # Fast 5-case offline smoke eval (strict 100% pass gate)
+./gradlew fullEval           # Optional 24-case offline scorecard (writes build/reports/eval/full/)
+docker build -t gti-agent:local .
+```
+
+All mutating or cost-bearing Cloud Build steps default to disabled (`false`):
+
+| Substitution | Default | Purpose |
+| --- | --- | --- |
+| `_RUN_FULL_EVAL` | `false` | Runs `./gradlew fullEval` and writes JSON/Markdown scorecards |
+| `_FULL_EVAL_MIN_SCORE` | `""` | Optional minimum weighted score (`0.0`–`1.0`) to fail `fullEval` |
+| `_RUN_LIVE_EVAL` | `false` | Runs `./gradlew liveEval` using Secret Manager keys (`_GEMINI_API_KEY_SECRET`, `_USPTO_API_KEY_SECRET`) |
+| `_PUSH_IMAGE` | `false` | Pushes the built image to Artifact Registry (`_REGION`, `_ARTIFACT_REPO`, `_IMAGE_NAME`, `_IMAGE_TAG`) |
+| `_DEPLOY_CLOUD_RUN` | `false` | Renders and applies `deploy/cloud-run-service.yaml` to Cloud Run (requires `_PUSH_IMAGE=true`) |
+
 ---
 
 ## Codebase Layout
