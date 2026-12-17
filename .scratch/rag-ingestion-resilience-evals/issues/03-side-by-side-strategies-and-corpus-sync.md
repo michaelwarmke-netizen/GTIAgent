@@ -4,12 +4,12 @@
 
 **Blocked by:** 01: Tracer-bullet document ingestion (`docs add` & `docs list` for plain text and Markdown)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] Ingestion accepts per-document-type strategy overrides (strategy name, chunk size, and overlap) in addition to registry defaults
-- [ ] Re-ingesting a document with a different strategy writes its new chunks under the new strategy partition without deleting or overwriting chunks stored under previous strategy partitions
-- [ ] Running `docs remove` for a document path or ID transactionally deletes all strategy partitions and the document record by default, leaving all other documents in the database untouched
-- [ ] Passing a strategy filter to `docs remove` deletes only that strategy's chunk partition (keeping other partitions and the document record intact until no partitions remain)
-- [ ] After `docs remove` or `docs sync` deletions, content-addressed embeddings no longer referenced by any remaining chunk row are pruned, while embeddings still shared with another chunk are preserved
-- [ ] Running `docs sync` on a directory adds new files, updates modified files (or files whose active config fingerprint changed), skips unchanged files, and removes deleted files previously recorded under that same corpus root without removing manually added files from outside that root
-- [ ] Unit tests verify zero full reindex on single-file add/edit/remove/sync, side-by-side partition preservation, and orphan embedding pruning, and the 200-line file-length convention test remains green
+- [x] Ingestion accepts per-document-type strategy overrides (strategy name, chunk size, and overlap) in addition to registry defaults
+- [x] Re-ingesting a document with a different strategy writes its new chunks under the new strategy partition without deleting or overwriting chunks stored under previous strategy partitions
+- [x] Running `docs remove` for a document path or ID transactionally deletes all strategy partitions and the document record by default, leaving all other documents in the database untouched
+- [x] Passing a strategy filter to `docs remove` deletes only that strategy's chunk partition (keeping other partitions and the document record intact until no partitions remain)
+- [x] After `docs remove` or `docs sync` deletions, content-addressed embeddings no longer referenced by any remaining chunk row are pruned, while embeddings still shared with another chunk are preserved
+- [x] Running `docs sync` on a directory adds new files, updates modified files (or files whose active config fingerprint changed), skips unchanged files, and removes deleted files previously recorded under that same corpus root without removing manually added files from outside that root
+- [x] Unit tests verify zero full reindex on single-file add/edit/remove/sync, side-by-side partition preservation, and orphan embedding pruning, and the 200-line file-length convention test remains green
