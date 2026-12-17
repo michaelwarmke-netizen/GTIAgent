@@ -36,6 +36,12 @@ tasks.register("mcpVerify") {
     dependsOn(":agent:mcpVerify")
 }
 
+tasks.register("integrationTest") {
+    description = "Runs full-stack offline mocked-LLM integration tests."
+    group = "verification"
+    dependsOn(":agent:integrationTest")
+}
+
 tasks.register("liveEval") {
     description = "Runs Tier 2 live Gemini + local MCP evaluation trajectories."
     group = "verification"

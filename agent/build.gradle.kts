@@ -14,6 +14,7 @@ dependencies {
     ksp(libs.google.adk.processor)
 
     testImplementation(project(":mcp-server"))
+    testImplementation(project(":ingest"))
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -29,7 +30,20 @@ tasks.named<JavaExec>("run") {
 
 tasks.named<Test>("test") {
     useJUnitPlatform {
-        excludeTags("live")
+        excludeTags("live", "integration")
+    }
+}
+
+tasks.register<Test>("integrationTest") {
+    description = "Runs full-stack offline mocked-LLM integration tests."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform {
+        includeTags("integration")
+    }
+    testLogging {
+        events("passed", "skipped", "failed")
     }
 }
 

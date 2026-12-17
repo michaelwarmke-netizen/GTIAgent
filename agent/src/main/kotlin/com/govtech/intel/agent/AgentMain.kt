@@ -40,7 +40,7 @@ import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicReference
 
-private class GtiApiServer(
+internal class GtiApiServer(
     config: AdkServerConfig,
     private val sbirDbPath: Path,
     private val mcpHealthzUrl: String?,
