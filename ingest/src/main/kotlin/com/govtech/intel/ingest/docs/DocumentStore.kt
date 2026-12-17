@@ -13,13 +13,45 @@ import java.time.Instant
 
 internal object DocumentStore {
     /** Looks up an existing document record by its canonical [sourcePath], or returns null. */
-    fun findBySourcePath(conn: Connection, sourcePath: String): StoredDocument? {
-        val sql = "SELECT * FROM documents WHERE source_path = ?"
-        return conn.prepareStatement(sql).use { stmt ->
-            stmt.setString(1, sourcePath)
-            stmt.executeQuery().use { rs -> if (rs.next()) rs.toStoredDocument() else null }
+    fun findBySourcePath(conn: Connection, sourcePath: String): StoredDocument? =
+        queryOne(conn, "SELECT * FROM documents WHERE source_path = ?", sourcePath)
+
+    /** Looks up a document by exact `document_id` or canonical `source_path`. */
+    fun findByIdOrPath(conn: Connection, target: String, normalizedPath: String): StoredDocument? =
+        queryOne(conn, "SELECT * FROM documents WHERE document_id = ? OR source_path = ?", target, normalizedPath)
+
+    /** Returns all documents previously recorded under the given canonical [sourceRoot]. */
+    fun findBySourceRoot(conn: Connection, sourceRoot: String): List<StoredDocument> {
+        val results = mutableListOf<StoredDocument>()
+        conn.prepareStatement("SELECT * FROM documents WHERE source_root = ? ORDER BY source_path").use { stmt ->
+            stmt.setString(1, sourceRoot)
+            stmt.executeQuery().use { rs -> while (rs.next()) results.add(rs.toStoredDocument()) }
+        }
+        return results
+    }
+
+    /** Deletes a single document metadata row by [documentId]. */
+    fun deleteDocument(conn: Connection, documentId: String): Boolean =
+        conn.prepareStatement("DELETE FROM documents WHERE document_id = ?").use { stmt ->
+            stmt.setString(1, documentId)
+            stmt.executeUpdate() > 0
+        }
+
+    /** Updates the active strategy key and timestamp on an existing document row. */
+    fun updateActiveStrategy(conn: Connection, documentId: String, strategyKey: String, now: Instant) {
+        conn.prepareStatement("UPDATE documents SET active_strategy_key = ?, updated_at = ? WHERE document_id = ?").use { stmt ->
+            stmt.setString(1, strategyKey)
+            stmt.setTimestamp(2, Timestamp.from(now))
+            stmt.setString(3, documentId)
+            stmt.executeUpdate()
         }
     }
+
+    private fun queryOne(conn: Connection, sql: String, vararg params: String): StoredDocument? =
+        conn.prepareStatement(sql).use { stmt ->
+            params.forEachIndexed { idx, value -> stmt.setString(idx + 1, value) }
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toStoredDocument() else null }
+        }
 
     /**
      * Atomically updates only changed chunk rows via [DocumentChunkStore] and upserts

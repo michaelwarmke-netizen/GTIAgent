@@ -41,8 +41,44 @@ class DocumentIngestionPipeline(
                 processFileSafely(conn, file, activeEmbedder, options, counters)
             }
             val summary = counters.toSummary(UUID.randomUUID().toString())
-            DocumentStore.recordRun(conn, counters.toRunRecord(summary, options, activeEmbedder, startedAt, clock.instant()))
+            DocumentStore.recordRun(conn, counters.toRunRecord("add", summary, options, activeEmbedder, startedAt, clock.instant()))
             summary
+        }
+    }
+
+    /** Removes a document (or a single strategy partition) and prunes orphaned embeddings. */
+    fun remove(options: DocumentRemoveOptions): DocumentRemoveSummary {
+        if (closeConnection && !Files.isRegularFile(options.dbPath)) {
+            return DocumentRemoveSummary(UUID.randomUUID().toString(), false, null, 0, false, emptyList(), 0)
+        }
+        return withConnection(options.dbPath) { conn ->
+            DocumentCorpusManager.remove(conn, options, clock.instant())
+        }
+    }
+
+    /** Reconciles [options].rootDir: adds new, updates changed, skips unchanged, removes deleted under that root. */
+    suspend fun sync(options: DocumentSyncOptions): DocumentSyncSummary {
+        val normalizedRoot = options.rootDir.toAbsolutePath().normalize()
+        require(Files.isDirectory(normalizedRoot)) { "Sync root is not a directory: ${options.rootDir}" }
+        val startedAt = clock.instant()
+        val addOptions = options.toAddOptions()
+        val files = DocumentFileDiscovery.discover(listOf(normalizedRoot))
+        val presentPaths = files.map { it.path.toAbsolutePath().normalize().toString() }.toSet()
+        val activeEmbedder = if (options.skipEmbeddings) null else embeddingClient
+        val counters = RunCounters()
+
+        return withConnection(options.dbPath) { conn ->
+            DocumentSchema.ensureTables(conn)
+            for (file in files) processFileSafely(conn, file, activeEmbedder, addOptions, counters)
+            val (removed, chunksDeleted, pruned) =
+                DocumentCorpusManager.removeDeletedUnderRoot(conn, normalizedRoot.toString(), presentPaths)
+            val summary = counters.toSummary(UUID.randomUUID().toString())
+            DocumentStore.recordRun(conn, counters.toRunRecord("sync", summary, addOptions, activeEmbedder, startedAt, clock.instant()))
+            DocumentSyncSummary(
+                summary.runId, summary.filesAdded, summary.filesUpdated, summary.filesSkipped,
+                summary.filesFailed, removed, summary.chunksWritten, chunksDeleted,
+                summary.embeddingsNew, summary.embeddingsReused, pruned,
+            )
         }
     }
 
@@ -77,7 +113,7 @@ class DocumentIngestionPipeline(
             processSupportedFile(conn, file, docType, detectedMime, sizeBytes, embedder, options, counters)
         } catch (ex: Exception) {
             val message = ex.message?.takeIf { it.isNotBlank() } ?: ex.javaClass.simpleName
-            recordFailure(conn, file, detectedTypeKey, detectedMime, message)
+            DocumentCorpusManager.recordFailure(conn, file, detectedTypeKey, detectedMime, message, clock.instant())
             counters.failed++
         }
     }
@@ -93,11 +129,11 @@ class DocumentIngestionPipeline(
         counters: RunCounters,
     ) {
         val normalizedPath = file.path.toAbsolutePath().normalize().toString()
-        val strategy = registry.defaultStrategyFor(docType)
+        val strategy = registry.strategyFor(docType, options.strategyOverrides)
         val fileSha256 = Hashing.sha256File(file.path)
         val existing = DocumentStore.findBySourcePath(conn, normalizedPath)
 
-        if (isUnchanged(conn, existing, fileSha256, strategy.key, embedder)) {
+        if (DocumentCorpusManager.isUnchanged(conn, existing, fileSha256, strategy.key, embedder)) {
             counters.skipped++
             return
         }
@@ -129,37 +165,6 @@ class DocumentIngestionPipeline(
         if (existing == null) counters.added++ else counters.updated++
     }
 
-    private fun isUnchanged(
-        conn: Connection,
-        existing: StoredDocument?,
-        fileSha256: String,
-        strategyKey: String,
-        embedder: EmbeddingClient?,
-    ): Boolean {
-        if (existing == null || existing.status != DocumentStatus.INDEXED.key) return false
-        if (existing.contentSha256 != fileSha256 || existing.activeStrategyKey != strategyKey) return false
-        val existingHashes = DocumentChunkStore.loadChunkHashes(conn, existing.documentId, strategyKey).values
-        if (existingHashes.isEmpty()) return false
-        if (embedder == null) return true
-        val embedded = DocumentEmbeddingStage.findExistingHashes(conn, existingHashes, embedder.modelName, embedder.dimensions)
-        return existingHashes.all { it in embedded }
-    }
-
-    private fun recordFailure(conn: Connection, file: DiscoveredFile, typeKey: String, mimeType: String, message: String) {
-        val normalizedPath = file.path.toAbsolutePath().normalize().toString()
-        val now = clock.instant()
-        DocumentStore.upsertDocument(
-            conn,
-            StoredDocument(
-                DocumentIds.forSourcePath(normalizedPath), normalizedPath,
-                file.sourceRoot?.toAbsolutePath()?.normalize()?.toString(),
-                file.path.fileName?.toString().orEmpty(), typeKey, mimeType, "",
-                if (Files.isRegularFile(file.path)) Files.size(file.path) else 0L,
-                "", DocumentStatus.FAILED.key, message.take(1_000), now, now,
-            ),
-        )
-    }
-
     private inline fun <T> withConnection(dbPath: Path, block: (Connection) -> T): T {
         val conn = connectionProvider(dbPath)
         return try {
@@ -170,24 +175,16 @@ class DocumentIngestionPipeline(
     }
 
     private class RunCounters {
-        var added = 0
-        var updated = 0
-        var skipped = 0
-        var failed = 0
-        var chunksWritten = 0
+        var added = 0; var updated = 0; var skipped = 0; var failed = 0; var chunksWritten = 0
         var embeddingStats = EmbeddingStats()
         fun toSummary(runId: String) = DocumentAddSummary(
-            runId, added, updated, skipped, failed, chunksWritten,
-            embeddingStats.embeddedNew, embeddingStats.embeddedReused,
+            runId, added, updated, skipped, failed, chunksWritten, embeddingStats.embeddedNew, embeddingStats.embeddedReused,
         )
         fun toRunRecord(
-            s: DocumentAddSummary,
-            opts: DocumentAddOptions,
-            embedder: EmbeddingClient?,
-            startedAt: java.time.Instant,
-            completedAt: java.time.Instant,
+            command: String, s: DocumentAddSummary, opts: DocumentAddOptions,
+            embedder: EmbeddingClient?, startedAt: java.time.Instant, completedAt: java.time.Instant,
         ) = DocumentRunRecord(
-            s.runId, "add", opts.targetPaths, embedder?.modelName.orEmpty(), embedder?.dimensions ?: 0,
+            s.runId, command, opts.targetPaths, embedder?.modelName.orEmpty(), embedder?.dimensions ?: 0,
             s.filesAdded, s.filesUpdated, s.filesSkipped, s.filesFailed,
             s.chunksWritten, s.embeddingsNew, s.embeddingsReused, startedAt, completedAt,
         )

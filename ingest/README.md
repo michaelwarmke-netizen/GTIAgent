@@ -17,7 +17,9 @@ Batch CLI pipeline that imports bulk SBIR/STTR federal R&D award CSV exports int
 
 # Supporting document ingestion (TXT, MD, HTML, PDF, DOCX, PPTX, XLSX, JSON, XML, YAML, CSV, TSV)
 ./gradlew :ingest:run --args="docs add path/to/notes.md path/to/docs_dir --skip-embeddings"
-./gradlew :ingest:run --args="docs add path/to/scanned.pdf --disable-ocr --max-chars 250000"
+./gradlew :ingest:run --args="docs add path/to/report.pdf --strategy pdf=recursive:800:100 --skip-embeddings"
+./gradlew :ingest:run --args="docs sync path/to/docs_dir --skip-embeddings"
+./gradlew :ingest:run --args="docs remove doc-1234567890abcdef --strategy recursive:800:100"
 ./gradlew :ingest:run --args="docs list"
 
 ./gradlew :ingest:test

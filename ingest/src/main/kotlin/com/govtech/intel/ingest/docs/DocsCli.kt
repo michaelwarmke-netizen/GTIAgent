@@ -1,12 +1,12 @@
 /**
- * Command-line subcommands (`docs add` and `docs list`) for managing indexed
- * supporting documents inside the shared DuckDB database.
+ * Command-line subcommands (`docs add`, `docs remove`, `docs sync`, and `docs list`)
+ * for managing indexed supporting documents inside the shared DuckDB database.
  */
 package com.govtech.intel.ingest.docs
 
 import com.govtech.intel.config.EnvironmentConfig
+import com.govtech.intel.embedding.EmbeddingClient
 import com.govtech.intel.embedding.GeminiEmbeddingClient
-import java.nio.file.Path
 
 /** Parses and executes `docs` subcommands invoked from the ingestion CLI. */
 object DocsCli {
@@ -16,6 +16,8 @@ object DocsCli {
         val rest = args.drop(1)
         when (subcommand) {
             "add" -> runAdd(rest, out)
+            "remove" -> runRemove(rest, out)
+            "sync" -> runSync(rest, out)
             "list" -> runList(rest, out)
             null, "--help", "-h", "help" -> out(usageText())
             else -> throw IllegalArgumentException("Unknown docs subcommand '$subcommand'.\n${usageText()}")
@@ -27,19 +29,9 @@ object DocsCli {
         if (documents.isEmpty()) return "No indexed documents."
         val header = listOf("ID", "TYPE", "STRATEGY", "CHUNKS", "STATUS", "TITLE", "PATH")
         val rows = documents.map { doc ->
-            listOf(
-                doc.documentId,
-                doc.documentType,
-                doc.activeStrategyKey,
-                doc.chunkCount.toString(),
-                doc.status,
-                doc.title,
-                doc.sourcePath,
-            )
+            listOf(doc.documentId, doc.documentType, doc.activeStrategyKey, doc.chunkCount.toString(), doc.status, doc.title, doc.sourcePath)
         }
-        val widths = header.indices.map { col ->
-            maxOf(header[col].length, rows.maxOf { it[col].length })
-        }
+        val widths = header.indices.map { col -> maxOf(header[col].length, rows.maxOf { it[col].length }) }
         fun formatRow(cols: List<String>): String =
             cols.mapIndexed { idx, value -> value.padEnd(widths[idx]) }.joinToString("  ").trimEnd()
         val divider = widths.joinToString("  ") { "-".repeat(it) }
@@ -51,18 +43,9 @@ object DocsCli {
     }
 
     private suspend fun runAdd(args: List<String>, out: (String) -> Unit) {
-        val parsed = parseAddArgs(args)
+        val parsed = DocsCliArgs.parseIngestArgs(args, command = "add")
         val config = EnvironmentConfig.load()
-        val embedder = if (parsed.skipEmbeddings) {
-            null
-        } else {
-            require(config.geminiApiKey.isNotBlank()) {
-                "GEMINI_API_KEY is required for embedding generation (or pass --skip-embeddings)."
-            }
-            GeminiEmbeddingClient(apiKey = config.geminiApiKey, maxRpm = parsed.maxRpm)
-        }
-
-        val pipeline = DocumentIngestionPipeline(embeddingClient = embedder)
+        val pipeline = DocumentIngestionPipeline(embeddingClient = buildEmbedder(config, parsed.skipEmbeddings, parsed.maxRpm))
         val summary = pipeline.add(
             DocumentAddOptions(
                 targetPaths = parsed.paths,
@@ -71,6 +54,7 @@ object DocsCli {
                 batchSize = parsed.batchSize,
                 disableOcr = parsed.disableOcr,
                 maxExtractedChars = parsed.maxExtractedChars,
+                strategyOverrides = parsed.strategyOverrides,
             ),
         )
         out("Document ingestion complete: runId=${summary.runId}")
@@ -78,73 +62,58 @@ object DocsCli {
         out("  chunksWritten=${summary.chunksWritten}, embeddings: new=${summary.embeddingsNew}, reused=${summary.embeddingsReused}")
     }
 
+    private fun runRemove(args: List<String>, out: (String) -> Unit) {
+        val parsed = DocsCliArgs.parseRemoveArgs(args)
+        val config = EnvironmentConfig.load()
+        val summary = DocumentIngestionPipeline().remove(
+            DocumentRemoveOptions(parsed.target, parsed.strategyKey, parsed.dbPath ?: config.sbirDbPath),
+        )
+        if (!summary.found) {
+            out("Document not found: ${parsed.target}")
+            return
+        }
+        val state = if (summary.documentDeleted) "document deleted" else "document retained (remaining=${summary.remainingStrategies})"
+        out("Removed ${summary.documentId}: chunksDeleted=${summary.chunksDeleted}, embeddingsPruned=${summary.embeddingsPruned}, $state")
+    }
+
+    private suspend fun runSync(args: List<String>, out: (String) -> Unit) {
+        val parsed = DocsCliArgs.parseIngestArgs(args, command = "sync", requireSinglePath = true)
+        val config = EnvironmentConfig.load()
+        val pipeline = DocumentIngestionPipeline(embeddingClient = buildEmbedder(config, parsed.skipEmbeddings, parsed.maxRpm))
+        val summary = pipeline.sync(
+            DocumentSyncOptions(
+                rootDir = parsed.paths.single(),
+                dbPath = parsed.dbPath ?: config.sbirDbPath,
+                skipEmbeddings = parsed.skipEmbeddings,
+                batchSize = parsed.batchSize,
+                disableOcr = parsed.disableOcr,
+                maxExtractedChars = parsed.maxExtractedChars,
+                strategyOverrides = parsed.strategyOverrides,
+            ),
+        )
+        out("Document sync complete: runId=${summary.runId}")
+        out("  files: added=${summary.filesAdded}, updated=${summary.filesUpdated}, skipped=${summary.filesSkipped}, removed=${summary.filesRemoved}, failed=${summary.filesFailed}")
+        out("  chunks: written=${summary.chunksWritten}, deleted=${summary.chunksDeleted}; embeddings: new=${summary.embeddingsNew}, reused=${summary.embeddingsReused}, pruned=${summary.embeddingsPruned}")
+    }
+
     private fun runList(args: List<String>, out: (String) -> Unit) {
-        val dbPath = parseDbFlag(args) ?: EnvironmentConfig.load().sbirDbPath
-        val documents = DocumentIngestionPipeline().listDocuments(dbPath)
-        out(formatDocumentList(documents))
+        val dbPath = DocsCliArgs.parseDbFlag(args, command = "list") ?: EnvironmentConfig.load().sbirDbPath
+        out(formatDocumentList(DocumentIngestionPipeline().listDocuments(dbPath)))
     }
 
-    private data class AddArgs(
-        val paths: List<Path> = emptyList(),
-        val dbPath: Path? = null,
-        val skipEmbeddings: Boolean = false,
-        val maxRpm: Int = 60,
-        val batchSize: Int = 100,
-        val disableOcr: Boolean = false,
-        val maxExtractedChars: Int = DocumentAddOptions.DEFAULT_MAX_EXTRACTED_CHARS,
-    )
-
-    private fun parseAddArgs(args: List<String>): AddArgs {
-        val paths = mutableListOf<Path>()
-        var dbPath: Path? = null
-        var skipEmbeddings = false
-        var maxRpm = 60
-        var batchSize = 100
-        var disableOcr = false
-        var maxExtractedChars = DocumentAddOptions.DEFAULT_MAX_EXTRACTED_CHARS
-        var i = 0
-        fun nextValue(flag: String): String {
-            require(i + 1 < args.size) { "Missing value for CLI flag '$flag'." }
-            return args[++i]
+    private fun buildEmbedder(config: EnvironmentConfig, skipEmbeddings: Boolean, maxRpm: Int): EmbeddingClient? {
+        if (skipEmbeddings) return null
+        require(config.geminiApiKey.isNotBlank()) {
+            "GEMINI_API_KEY is required for embedding generation (or pass --skip-embeddings)."
         }
-        while (i < args.size) {
-            when (val token = args[i]) {
-                "--db" -> dbPath = Path.of(nextValue(token))
-                "--skip-embeddings" -> skipEmbeddings = true
-                "--disable-ocr" -> disableOcr = true
-                "--max-chars" -> maxExtractedChars = nextValue(token).toInt()
-                "--max-rpm" -> maxRpm = nextValue(token).toInt()
-                "--batch-size" -> batchSize = nextValue(token).toInt()
-                else -> {
-                    require(!token.startsWith("--")) { "Unknown CLI flag '$token'." }
-                    paths.add(Path.of(token))
-                }
-            }
-            i++
-        }
-        require(paths.isNotEmpty()) { "docs add requires at least one file or directory path." }
-        return AddArgs(paths, dbPath, skipEmbeddings, maxRpm, batchSize, disableOcr, maxExtractedChars)
-    }
-
-    private fun parseDbFlag(args: List<String>): Path? {
-        var dbPath: Path? = null
-        var i = 0
-        while (i < args.size) {
-            when (val token = args[i]) {
-                "--db" -> {
-                    require(i + 1 < args.size) { "Missing value for CLI flag '--db'." }
-                    dbPath = Path.of(args[++i])
-                }
-                else -> throw IllegalArgumentException("Unknown CLI argument '$token' for docs list.")
-            }
-            i++
-        }
-        return dbPath
+        return GeminiEmbeddingClient(apiKey = config.geminiApiKey, maxRpm = maxRpm)
     }
 
     private fun usageText(): String = """
         Usage:
-          docs add <path...> [--db <path>] [--skip-embeddings] [--disable-ocr] [--max-chars <n>] [--max-rpm <n>] [--batch-size <n>]
+          docs add <path...> [--db <path>] [--skip-embeddings] [--disable-ocr] [--max-chars <n>] [--strategy <type>=<name>:<max>:<overlap>]
+          docs remove <id-or-path> [--strategy <name>:<max>:<overlap>] [--db <path>]
+          docs sync <dir> [--db <path>] [--skip-embeddings] [--disable-ocr] [--max-chars <n>] [--strategy <type>=<name>:<max>:<overlap>]
           docs list [--db <path>]
     """.trimIndent()
 }

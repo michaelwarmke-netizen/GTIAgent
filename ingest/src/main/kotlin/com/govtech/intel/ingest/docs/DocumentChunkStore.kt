@@ -45,6 +45,41 @@ internal object DocumentChunkStore {
         return changedChunks.size
     }
 
+    /** Deletes every chunk row belonging to [documentId] across all strategy partitions. */
+    fun deleteAllForDocument(conn: Connection, documentId: String): Int =
+        conn.prepareStatement("DELETE FROM document_chunks WHERE document_id = ?").use { stmt ->
+            stmt.setString(1, documentId)
+            stmt.executeUpdate()
+        }
+
+    /** Deletes only the chunk partition for ([documentId], [strategyKey]). */
+    fun deleteStrategyForDocument(conn: Connection, documentId: String, strategyKey: String): Int =
+        conn.prepareStatement("DELETE FROM document_chunks WHERE document_id = ? AND strategy_key = ?").use { stmt ->
+            stmt.setString(1, documentId)
+            stmt.setString(2, strategyKey)
+            stmt.executeUpdate()
+        }
+
+    /** Returns distinct strategy keys currently stored for [documentId], sorted ascending. */
+    fun listStrategiesForDocument(conn: Connection, documentId: String): List<String> {
+        val sql = "SELECT DISTINCT strategy_key FROM document_chunks WHERE document_id = ? ORDER BY strategy_key"
+        val keys = mutableListOf<String>()
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, documentId)
+            stmt.executeQuery().use { rs -> while (rs.next()) keys.add(rs.getString(1)) }
+        }
+        return keys
+    }
+
+    /** Deletes content-addressed embeddings no longer referenced by any remaining chunk row. */
+    fun pruneOrphanedEmbeddings(conn: Connection): Int {
+        val sql = """
+            DELETE FROM document_chunk_embeddings
+            WHERE content_hash NOT IN (SELECT DISTINCT content_hash FROM document_chunks)
+        """.trimIndent()
+        return conn.createStatement().use { it.executeUpdate(sql) }
+    }
+
     private fun deleteChunkIndices(conn: Connection, documentId: String, strategyKey: String, indices: List<Int>) {
         if (indices.isEmpty()) return
         for (group in indices.distinct().chunked(500)) {

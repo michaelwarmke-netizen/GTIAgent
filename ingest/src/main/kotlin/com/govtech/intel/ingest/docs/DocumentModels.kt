@@ -66,6 +66,15 @@ data class ChunkingStrategySpec(
 
     /** Deterministic partition key stored alongside chunk rows. */
     val key: String get() = "$name:$maxChars:$overlapChars"
+
+    companion object {
+        /** Parses a strategy string formatted as `name:maxChars:overlapChars`. */
+        fun parse(raw: String): ChunkingStrategySpec {
+            val parts = raw.split(':')
+            require(parts.size == 3) { "Invalid strategy '$raw'. Expected name:maxChars:overlapChars." }
+            return ChunkingStrategySpec(parts[0].trim(), parts[1].trim().toInt(), parts[2].trim().toInt())
+        }
+    }
 }
 
 /** Lifecycle state of a tracked document record in DuckDB. */
@@ -93,6 +102,8 @@ data class DocumentAddOptions(
     val maxExtractedChars: Int = DEFAULT_MAX_EXTRACTED_CHARS,
     /** Maximum raw file size in bytes permitted before rejecting a file as oversized. */
     val maxFileSizeBytes: Long = DEFAULT_MAX_FILE_SIZE_BYTES,
+    /** Optional per-document-type chunking strategy overrides stored in separate partitions. */
+    val strategyOverrides: Map<DocumentType, ChunkingStrategySpec> = emptyMap(),
 ) {
     init {
         require(targetPaths.isNotEmpty()) { "At least one file or directory path is required." }
@@ -161,11 +172,7 @@ internal data class DocumentChunkDraft(
         Hashing.sha256Hex("$documentId|$strategyKey|$chunkIndex")
 }
 
-internal data class DiscoveredFile(
-    val path: Path,
-    val sourceRoot: Path?,
-    val explicit: Boolean,
-)
+internal data class DiscoveredFile(val path: Path, val sourceRoot: Path?, val explicit: Boolean)
 
 internal data class DocumentRunRecord(
     val runId: String,

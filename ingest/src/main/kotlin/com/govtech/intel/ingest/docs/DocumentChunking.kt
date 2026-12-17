@@ -40,6 +40,10 @@ class DocumentTypeRegistry(
     fun defaultStrategyFor(type: DocumentType): ChunkingStrategySpec =
         defaultStrategies[type] ?: DEFAULT_STRATEGIES.getValue(type)
 
+    /** Resolves the effective [ChunkingStrategySpec] for [type], applying any [overrides] first. */
+    fun strategyFor(type: DocumentType, overrides: Map<DocumentType, ChunkingStrategySpec>): ChunkingStrategySpec =
+        overrides[type] ?: defaultStrategyFor(type)
+
     /** Parses [path] according to [type] using [DocumentParserRouter]. */
     fun parse(path: Path, type: DocumentType, options: ParseOptions = ParseOptions()): Document =
         parserRouter.parse(path, type, options)
