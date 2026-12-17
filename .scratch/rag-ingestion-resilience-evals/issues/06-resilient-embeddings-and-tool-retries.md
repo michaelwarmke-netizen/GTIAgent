@@ -4,11 +4,11 @@
 
 **Blocked by:** 05: Resilient LLM calls with exponential backoff, jitter, fallback model, and prominent errors
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] The Gemini embedding client uses the shared typed retriable-error classification and exponential backoff with jitter (reusing injectable delay/randomness for tests) with no fallback embedding model
-- [ ] When embedding retries are exhausted, ingestion fails cleanly for the batch rather than storing corrupt or mismatched vectors, while query-time search degrades gracefully to keyword-only search with a logged warning
-- [ ] Retryable tool failures (rate limited, upstream timeout, upstream 5xx, MCP disconnected) are retried with bounded exponential backoff and jitter in the patent MCP client and for tools in the deterministic tool executor that do not already retry at the HTTP transport layer
-- [ ] Non-retryable tool errors (auth rejected, tool blocked, invalid input) and coroutine cancellation perform zero retries
-- [ ] The shared HTTP transport exposes injectable delay/randomness (or proportional jitter) so retry timing is deterministic in unit tests, and total retries along any single USASpending or MCP call path stay bounded within the existing node timeout without double-retrying
-- [ ] Fast, deterministic unit tests cover embedding retry recovery/exhaustion, tool retry vs. non-retryable pass-through, and MCP transient recovery, and the 200-line file-length convention test remains green
+- [x] The Gemini embedding client uses the shared typed retriable-error classification and exponential backoff with jitter (reusing injectable delay/randomness for tests) with no fallback embedding model
+- [x] When embedding retries are exhausted, ingestion fails cleanly for the batch rather than storing corrupt or mismatched vectors, while query-time search degrades gracefully to keyword-only search with a logged warning
+- [x] Retryable tool failures (rate limited, upstream timeout, upstream 5xx, MCP disconnected) are retried with bounded exponential backoff and jitter in the patent MCP client and for tools in the deterministic tool executor that do not already retry at the HTTP transport layer
+- [x] Non-retryable tool errors (auth rejected, tool blocked, invalid input) and coroutine cancellation perform zero retries
+- [x] The shared HTTP transport exposes injectable delay/randomness (or proportional jitter) so retry timing is deterministic in unit tests, and total retries along any single USASpending or MCP call path stay bounded within the existing node timeout without double-retrying
+- [x] Fast, deterministic unit tests cover embedding retry recovery/exhaustion, tool retry vs. non-retryable pass-through, and MCP transient recovery, and the 200-line file-length convention test remains green

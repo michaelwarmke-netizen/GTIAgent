@@ -21,10 +21,14 @@ import com.govtech.intel.clients.UsptoLookupResult
 import com.govtech.intel.model.ToolErrorCode
 import com.govtech.intel.model.ToolErrorPayload
 import com.govtech.intel.observability.McpCallSummary
+import com.govtech.intel.resilience.BackoffConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import java.time.Duration
+import kotlin.random.Random
 
 /** Detailed MCP call result pairing the domain [result] with optional error and latency metadata. */
 data class McpLookupOutcome(
@@ -54,6 +58,9 @@ class McpPatentClient(
     private val readTimeout: Duration = Duration.ofSeconds(30),
     knownSecrets: Collection<String> = emptyList(),
     private val onCallRecorded: (McpCallSummary) -> Unit = {},
+    private val backoff: BackoffConfig = DEFAULT_BACKOFF,
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
+    private val randomUnit: () -> Double = { Random.nextDouble() },
 ) : DetailedUsptoLookupPort, AutoCloseable {
     private val parser = McpResponseParser(knownSecrets)
 
@@ -91,24 +98,30 @@ class McpPatentClient(
         }
         val resolvedContext = toolContext ?: createStandaloneToolContext()
 
-        val outcome = try {
-            val lookupTool = toolset.getTools(resolvedContext).firstOrNull { it.name == TOOL_LOOKUP_USPTO }
-            if (lookupTool == null) {
-                val err = parser.sanitized(
-                    ToolErrorCode.TOOL_BLOCKED,
-                    false,
-                    "MCP tool '$TOOL_LOOKUP_USPTO' is not exposed or allowed by $CLIENT_NAME.",
-                )
-                return parser.failureOutcome(elapsedMs(startNanos), err)
+        val outcome = retryOutcome(backoff, delayFn, randomUnit) {
+            try {
+                val lookupTool = toolset.getTools(resolvedContext).firstOrNull { it.name == TOOL_LOOKUP_USPTO }
+                if (lookupTool == null) {
+                    val err = parser.sanitized(
+                        ToolErrorCode.TOOL_BLOCKED,
+                        false,
+                        "MCP tool '$TOOL_LOOKUP_USPTO' is not exposed or allowed by $CLIENT_NAME.",
+                    )
+                    parser.failureOutcome(elapsedMs(startNanos), err)
+                } else {
+                    parser.parse(lookupTool.run(resolvedContext, args), elapsedMs(startNanos))
+                }
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                parser.failureOutcome(elapsedMs(startNanos), parser.classifyException(e))
+            } catch (e: Throwable) {
+                parser.failureOutcome(elapsedMs(startNanos), parser.classifyException(e))
             }
-            parser.parse(lookupTool.run(resolvedContext, args), elapsedMs(startNanos))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            parser.failureOutcome(elapsedMs(startNanos), parser.classifyException(e))
         }
 
-        onCallRecorded(outcome.summary)
+        if (outcome.errorPayload?.code != ToolErrorCode.TOOL_BLOCKED) {
+            onCallRecorded(outcome.summary)
+        }
         return outcome
     }
 
@@ -137,5 +150,25 @@ class McpPatentClient(
 
         /** Remote MCP tool name invoked for USPTO patent lookups. */
         const val TOOL_LOOKUP_USPTO = "lookup_uspto_patents"
+
+        /** Default bounded retry policy for transient MCP transport/upstream errors. */
+        val DEFAULT_BACKOFF: BackoffConfig = BackoffConfig(maxAttempts = 3, initialDelayMs = 250L, maxDelayMs = 2_000L)
+
+        internal suspend fun retryOutcome(
+            backoff: BackoffConfig = DEFAULT_BACKOFF,
+            delayFn: suspend (Long) -> Unit = { delay(it) },
+            randomUnit: () -> Double = { Random.nextDouble() },
+            attemptFn: suspend () -> McpLookupOutcome,
+        ): McpLookupOutcome {
+            var attempt = 0
+            while (true) {
+                attempt++
+                val outcome = attemptFn()
+                val err = outcome.errorPayload
+                val shouldRetry = err != null && err.retryable && err.code in GovTechToolErrorCallback.RETRYABLE_CODES
+                if (attempt >= backoff.maxAttempts || !shouldRetry) return outcome
+                delayFn(backoff.delayMillis(attempt, randomUnit))
+            }
+        }
     }
 }

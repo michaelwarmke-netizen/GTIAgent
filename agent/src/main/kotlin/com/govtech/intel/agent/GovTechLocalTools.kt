@@ -20,6 +20,7 @@ import com.govtech.intel.model.ToolErrorPayload
 import com.govtech.intel.model.VendorEvidence
 import com.govtech.intel.resolution.CompanyNameNormalizer
 import com.govtech.intel.scoring.LandscapeScorer
+import com.govtech.intel.security.SecretRedactor
 import com.govtech.intel.storage.DocumentSearchPort
 import com.govtech.intel.storage.SbirSearchPort
 import com.govtech.intel.storage.SbirVendorMatch
@@ -28,6 +29,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.encodeToString
+import org.slf4j.LoggerFactory
 import java.time.LocalDate
 
 /**
@@ -50,10 +52,8 @@ class GovTechLocalTools(
         @Param("Serialized ScopeSpec JSON for the target Capability Area.") scopeJson: String,
         @Param("Maximum number of distinct SBIR vendors to return.") limit: Int? = null,
     ): Map<String, Any?> {
-        val scope = decodeOrNull<ScopeSpec>(scopeJson)
-            ?: return invalidInputError("Invalid ScopeSpec JSON provided to $TOOL_SEARCH_SBIR.")
+        val scope = decodeOrNull<ScopeSpec>(scopeJson) ?: return invalidInputError("Invalid ScopeSpec JSON provided to $TOOL_SEARCH_SBIR.")
         val boundedLimit = (limit ?: 20).coerceIn(1, 50)
-
         return runCatching {
             val matches = sbirSearch.searchVendors(scope, embedQuery(scope), limit = boundedLimit)
             mapOf("status" to "OK", "vendorCount" to matches.size, "result" to AppJson.withDefaults.encodeToString(SbirIntel(matches)))
@@ -71,8 +71,7 @@ class GovTechLocalTools(
         @Param("Serialized ScopeSpec JSON for the target Capability Area.") scopeJson: String,
         @Param("Maximum number of document chunks to return.") limit: Int? = null,
     ): Map<String, Any?> {
-        val scope = decodeOrNull<ScopeSpec>(scopeJson)
-            ?: return invalidInputError("Invalid ScopeSpec JSON provided to $TOOL_SEARCH_DOCUMENTS.")
+        val scope = decodeOrNull<ScopeSpec>(scopeJson) ?: return invalidInputError("Invalid ScopeSpec JSON provided to $TOOL_SEARCH_DOCUMENTS.")
         val boundedLimit = (limit ?: 8).coerceIn(1, 25)
         return runCatching {
             val matches = documentSearch.searchDocuments(scope, embedQuery(scope), boundedLimit, documentStrategyOverrides)
@@ -167,11 +166,17 @@ class GovTechLocalTools(
         )
     }.onFailure { if (it is CancellationException) throw it }.getOrElse { UsaSpendingLookupResult.unavailable() }
 
-    private suspend fun embedQuery(scope: ScopeSpec): FloatArray? = runCatching {
-        embeddingClient
-            ?.embedBatch(listOf(scope.semanticQuery.ifBlank { scope.capabilityAreaSummary }), EmbeddingTaskType.RETRIEVAL_QUERY)
-            ?.firstOrNull()
-    }.getOrNull()
+    private suspend fun embedQuery(scope: ScopeSpec): FloatArray? {
+        val client = embeddingClient ?: return null
+        return try {
+            client.embedBatch(listOf(scope.semanticQuery.ifBlank { scope.capabilityAreaSummary }), EmbeddingTaskType.RETRIEVAL_QUERY).firstOrNull()
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            logger.warn("Query embedding failed; degrading to keyword-only search: {}", SecretRedactor.sanitizeSummary(ex.message ?: ex.javaClass.simpleName, knownSecrets))
+            null
+        }
+    }
 
     private inline fun <reified T> decodeOrNull(raw: String): T? =
         runCatching { AppJson.withDefaults.decodeFromString<T>(raw) }.getOrNull()
@@ -185,16 +190,10 @@ class GovTechLocalTools(
             .toAdkErrorMap()
 
     companion object {
-        /** Registered ADK tool name for hybrid SBIR/STTR grant search. */
+        private val logger = LoggerFactory.getLogger(GovTechLocalTools::class.java)
         const val TOOL_SEARCH_SBIR = "search_sbir_awards"
-
-        /** Registered ADK tool name for USASpending vendor and incumbent lookup. */
         const val TOOL_LOOKUP_USASPENDING = "lookup_usaspending_awards"
-
-        /** Registered ADK tool name for deterministic landscape scoring. */
         const val TOOL_SCORE_LANDSCAPE = "score_govtech_landscape"
-
-        /** Registered ADK tool name for hybrid supporting-document chunk search. */
         const val TOOL_SEARCH_DOCUMENTS = "search_documents"
     }
 }

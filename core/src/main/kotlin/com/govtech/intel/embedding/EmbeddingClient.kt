@@ -1,17 +1,20 @@
 /**
  * Text-embedding contract and Google Gemini implementation used to vectorize
- * SBIR award abstracts during ingestion and user queries at search time.
+ * SBIR award abstracts, supporting documents, and user queries.
  */
 package com.govtech.intel.embedding
 
 import com.google.genai.Client
 import com.google.genai.types.EmbedContentConfig
+import com.govtech.intel.resilience.BackoffConfig
+import com.govtech.intel.resilience.GenAiClientFactory
+import com.govtech.intel.resilience.RetryClassifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Clock
-import kotlin.math.min
-import kotlin.math.pow
 import kotlin.random.Random
 
 /** Hint passed to the embedding model distinguishing indexed documents from search queries. */
@@ -33,28 +36,52 @@ interface EmbeddingClient {
 }
 
 /**
- * Gemini-backed [EmbeddingClient] with client-side rate limiting and exponential backoff retries.
+ * Gemini-backed [EmbeddingClient] with client-side rate limiting, shared typed retry
+ * classification, and exponential backoff with jitter. Never falls back to another
+ * embedding model because vectors from different models are not comparable.
  */
-class GeminiEmbeddingClient(
-    private val client: Client,
-    override val modelName: String = "gemini-embedding-001",
-    override val dimensions: Int = 768,
-    maxRpm: Int = 60,
-    private val maxRetries: Int = 4,
-    private val clock: Clock = Clock.systemUTC(),
-    private val jitterProvider: () -> Long = { Random.nextLong(100, 500) },
+class GeminiEmbeddingClient internal constructor(
+    override val modelName: String,
+    override val dimensions: Int,
+    maxRpm: Int,
+    private val backoff: BackoffConfig,
+    private val clock: Clock,
+    private val delayFn: suspend (Long) -> Unit,
+    private val randomUnit: () -> Double,
+    private val executeFn: suspend (List<String>, EmbedContentConfig) -> List<FloatArray>,
 ) : EmbeddingClient {
     private val minDelayMs: Long = if (maxRpm > 0) (60_000L / maxRpm) else 0L
     private var lastRequestEpochMs: Long = 0L
 
-    /** Convenience constructor creating a dedicated [Client] from an [apiKey]. */
+    /** Creates an embedding client backed by a shared [Client] (which should disable SDK retries). */
+    constructor(
+        client: Client,
+        modelName: String = "gemini-embedding-001",
+        dimensions: Int = 768,
+        maxRpm: Int = 60,
+        maxRetries: Int = 4,
+        clock: Clock = Clock.systemUTC(),
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+        randomUnit: () -> Double = { Random.nextDouble() },
+    ) : this(
+        modelName = modelName,
+        dimensions = dimensions,
+        maxRpm = maxRpm,
+        backoff = BackoffConfig(maxAttempts = maxRetries + 1, initialDelayMs = 1_000L, maxDelayMs = 30_000L),
+        clock = clock,
+        delayFn = delayFn,
+        randomUnit = randomUnit,
+        executeFn = { texts, config -> invokeGemini(client, modelName, texts, config) },
+    )
+
+    /** Convenience constructor creating a dedicated [Client] with SDK retries disabled. */
     constructor(
         apiKey: String,
         modelName: String = "gemini-embedding-001",
         dimensions: Int = 768,
         maxRpm: Int = 60,
         maxRetries: Int = 4,
-    ) : this(Client.builder().apiKey(apiKey).build(), modelName, dimensions, maxRpm, maxRetries)
+    ) : this(GenAiClientFactory.create(apiKey), modelName, dimensions, maxRpm, maxRetries)
 
     override suspend fun embedBatch(texts: List<String>, taskType: EmbeddingTaskType): List<FloatArray> {
         if (texts.isEmpty()) return emptyList()
@@ -66,19 +93,31 @@ class GeminiEmbeddingClient(
 
         var attempt = 0
         while (true) {
+            attempt++
             try {
-                return executeBatch(texts, config)
+                return executeFn(texts, config)
             } catch (ex: Exception) {
-                attempt++
-                if (attempt > maxRetries || !isRetryable(ex)) throw ex
-                val backoffMs = min(30_000L, (1_000.0 * 2.0.pow(attempt)).toLong()) + jitterProvider()
-                delay(backoffMs)
+                if (ex is CancellationException && ex !is TimeoutCancellationException) throw ex
+                if (attempt >= backoff.maxAttempts || !RetryClassifier.isRetriable(ex)) throw ex
+                delayFn(backoff.delayMillis(attempt, randomUnit))
             }
         }
     }
 
-    private suspend fun executeBatch(texts: List<String>, config: EmbedContentConfig): List<FloatArray> =
-        withContext(Dispatchers.IO) {
+    private suspend fun throttle() {
+        if (minDelayMs <= 0L) return
+        val waitMs = (lastRequestEpochMs + minDelayMs) - clock.millis()
+        if (waitMs > 0L) delayFn(waitMs)
+        lastRequestEpochMs = clock.millis()
+    }
+
+    private companion object {
+        suspend fun invokeGemini(
+            client: Client,
+            modelName: String,
+            texts: List<String>,
+            config: EmbedContentConfig,
+        ): List<FloatArray> = withContext(Dispatchers.IO) {
             val response = client.models.embedContent(modelName, texts, config)
             val embeddings = response.embeddings().orElse(emptyList())
             if (embeddings.size != texts.size) {
@@ -89,16 +128,5 @@ class GeminiEmbeddingClient(
                 FloatArray(values.size) { idx -> values[idx] }
             }
         }
-
-    private suspend fun throttle() {
-        if (minDelayMs <= 0L) return
-        val waitMs = (lastRequestEpochMs + minDelayMs) - clock.millis()
-        if (waitMs > 0L) delay(waitMs)
-        lastRequestEpochMs = clock.millis()
-    }
-
-    private fun isRetryable(ex: Exception): Boolean {
-        val msg = ex.message.orEmpty()
-        return "429" in msg || "RESOURCE_EXHAUSTED" in msg || "503" in msg || "500" in msg
     }
 }

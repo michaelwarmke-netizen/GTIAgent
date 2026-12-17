@@ -1,16 +1,19 @@
 /**
  * Minimal HTTP transport abstraction and JDK HttpClient implementation with
- * exponential backoff retries for 429 and 5xx responses.
+ * bounded exponential backoff and proportional jitter for retriable responses.
  */
 package com.govtech.intel.clients
 
+import com.govtech.intel.resilience.BackoffConfig
+import com.govtech.intel.resilience.RetryClassifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.URI
 import java.net.http.HttpClient
 import java.time.Duration
-import kotlin.math.pow
 import kotlin.random.Random
 import java.net.http.HttpRequest as JdkHttpRequest
 import java.net.http.HttpResponse as JdkHttpResponse
@@ -31,28 +34,37 @@ interface HttpTransport {
     suspend fun send(request: HttpRequest): HttpResponse
 }
 
+/**
+ * JDK [HttpClient]-backed [HttpTransport] retrying only [RetryClassifier.RETRIABLE_HTTP_CODES]
+ * and transient I/O exceptions with deterministic-testable backoff and jitter.
+ */
 class JavaHttpTransport(
     private val timeout: Duration = Duration.ofSeconds(15),
-    private val maxRetries: Int = 2,
+    maxRetries: Int = 2,
+    private val backoff: BackoffConfig = BackoffConfig(maxAttempts = maxRetries + 1, initialDelayMs = 500L, maxDelayMs = 5_000L),
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
+    private val randomUnit: () -> Double = { Random.nextDouble() },
+    private val executeOverride: (suspend (HttpRequest) -> HttpResponse)? = null,
 ) : HttpTransport {
-    private val client: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(timeout)
-        .build()
+    private val client: HttpClient by lazy {
+        HttpClient.newBuilder().connectTimeout(timeout).build()
+    }
 
     override suspend fun send(request: HttpRequest): HttpResponse {
         var attempt = 0
         while (true) {
-            val response = runCatching { executeOnce(request) }.getOrElse { ex ->
-                if (attempt >= maxRetries) throw ex
-                attempt++
-                delay(backoffMs(attempt))
-                return@getOrElse null
-            }
-            if (response == null) continue
-            if (response.statusCode != 429 && response.statusCode < 500) return response
-            if (attempt >= maxRetries) return response
             attempt++
-            delay(backoffMs(attempt))
+            val response = try {
+                executeOverride?.invoke(request) ?: executeOnce(request)
+            } catch (ex: Exception) {
+                if (ex is CancellationException && ex !is TimeoutCancellationException) throw ex
+                if (attempt >= backoff.maxAttempts || !RetryClassifier.isRetriable(ex)) throw ex
+                delayFn(backoff.delayMillis(attempt, randomUnit))
+                continue
+            }
+            if (response.statusCode !in RetryClassifier.RETRIABLE_HTTP_CODES) return response
+            if (attempt >= backoff.maxAttempts) return response
+            delayFn(backoff.delayMillis(attempt, randomUnit))
         }
     }
 
@@ -60,20 +72,14 @@ class JavaHttpTransport(
         val builder = JdkHttpRequest.newBuilder()
             .uri(URI.create(request.url))
             .timeout(timeout)
-
         request.headers.forEach { (k, v) -> builder.header(k, v) }
-
         val publisher = if (request.body != null) {
             JdkHttpRequest.BodyPublishers.ofString(request.body)
         } else {
             JdkHttpRequest.BodyPublishers.noBody()
         }
         builder.method(request.method, publisher)
-
         val jdkResp = client.send(builder.build(), JdkHttpResponse.BodyHandlers.ofString())
         HttpResponse(statusCode = jdkResp.statusCode(), body = jdkResp.body())
     }
-
-    private fun backoffMs(attempt: Int): Long =
-        (500.0 * 2.0.pow(attempt)).toLong() + Random.nextLong(50, 250)
 }
