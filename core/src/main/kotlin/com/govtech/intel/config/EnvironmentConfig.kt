@@ -22,6 +22,7 @@ data class EnvironmentConfig(
     val noCache: Boolean = false,
     val skipHitl: Boolean = false,
     val includeInlineJson: Boolean = false,
+    val documentStrategyOverrides: Map<String, String> = emptyMap(),
 ) {
     fun knownSecrets(): List<String> = listOf(
         geminiApiKey,
@@ -71,7 +72,20 @@ data class EnvironmentConfig(
                 noCache = noCache,
                 skipHitl = skipHitl,
                 includeInlineJson = includeInlineJson,
+                documentStrategyOverrides = parseStrategyOverrides(resolve("GTI_DOC_STRATEGY_OVERRIDES")),
             )
+        }
+
+        private fun parseStrategyOverrides(raw: String): Map<String, String> {
+            if (raw.isBlank()) return emptyMap()
+            return raw.split(',')
+                .map { it.trim() }
+                .filter { '=' in it }
+                .associate { entry ->
+                    val idx = entry.indexOf('=')
+                    entry.substring(0, idx).trim().lowercase() to entry.substring(idx + 1).trim()
+                }
+                .filter { (k, v) -> k.isNotEmpty() && v.isNotEmpty() }
         }
 
         private fun parseDotEnv(envFile: Path): Map<String, String> {

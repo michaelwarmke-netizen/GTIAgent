@@ -37,7 +37,7 @@ class RegisteredToolsAndSchemaTest {
     private val today = LocalDate.of(2026, 12, 10)
 
     @Test
-    fun `KSP registers all 3 local ADK tools with KDoc descriptions and returns structured ToolErrorPayload on bad input`() = runTest {
+    fun `KSP registers all 4 local ADK tools with KDoc descriptions and returns structured ToolErrorPayload on bad input`() = runTest {
         val localTools = GovTechLocalTools(
             sbirSearch = SbirSearchPort { _, _, _ -> emptyList() },
             embeddingClient = null,
@@ -52,7 +52,7 @@ class RegisteredToolsAndSchemaTest {
 
         val generated = localTools.generatedTools()
         assertEquals(
-            setOf("search_sbir_awards", "lookup_usaspending_awards", "score_govtech_landscape"),
+            setOf("search_sbir_awards", "lookup_usaspending_awards", "score_govtech_landscape", "search_documents"),
             generated.map { it.name }.toSet(),
         )
         generated.forEach { tool ->

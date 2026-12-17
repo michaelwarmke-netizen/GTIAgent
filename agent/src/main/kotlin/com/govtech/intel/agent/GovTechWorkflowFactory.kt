@@ -33,6 +33,8 @@ object GovTechWorkflowFactory {
             sbirSearch = deps.sbirSearch,
             embeddingClient = deps.embeddingClient,
             usaSpendingLookup = deps.usaSpendingLookup,
+            documentSearch = deps.documentSearch,
+            documentStrategyOverrides = deps.documentStrategyOverrides,
             today = deps.today,
             knownSecrets = deps.knownSecrets,
         )
@@ -47,6 +49,9 @@ object GovTechWorkflowFactory {
         val usptoNode = EnrichmentAndScoringNodes.buildUsptoEnrichmentNode(deps)
         val usaSpendingNode = EnrichmentAndScoringNodes.buildUsaSpendingEnrichmentNode(
             deps, toolsByName.getValue(GovTechLocalTools.TOOL_LOOKUP_USASPENDING), errorCallback,
+        )
+        val documentNode = DocumentEnrichmentNode.build(
+            deps, toolsByName.getValue(GovTechLocalTools.TOOL_SEARCH_DOCUMENTS), errorCallback,
         )
         val enrichmentJoin = JoinNode("enrichment_join")
         val scoringNode = EnrichmentAndScoringNodes.buildScoringNode(
@@ -65,7 +70,7 @@ object GovTechWorkflowFactory {
             intakeNode.on("out_of_scope").then(refusalNode)
             intakeNode.on("in_scope").then(sbirNode)
 
-            sbirNode.then(usptoNode, usaSpendingNode).joinTo(enrichmentJoin)
+            sbirNode.then(usptoNode, usaSpendingNode, documentNode).joinTo(enrichmentJoin)
             enrichmentJoin.then(scoringNode)
 
             scoringNode.on("skip_hitl").then(synthesizerNode)

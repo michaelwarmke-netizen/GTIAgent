@@ -23,6 +23,7 @@ import com.govtech.intel.observability.AuditLogger
 import com.govtech.intel.observability.CacheStatsTracker
 import com.govtech.intel.observability.TokenCount
 import com.govtech.intel.observability.TokenUsage
+import com.govtech.intel.storage.DocumentRepository
 import com.govtech.intel.storage.SbirRepository
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -101,6 +102,11 @@ fun main(args: Array<String>) {
     }
 
     val sbirRepo = SbirRepository(config.sbirDbPath, embeddingModel = embeddingClient?.modelName)
+    val docRepo = DocumentRepository(
+        config.sbirDbPath,
+        embeddingModel = embeddingClient?.modelName,
+        defaultStrategyOverrides = config.documentStrategyOverrides,
+    )
     val deps = WorkflowDependencies(
         intakeLlm = intakeLlm,
         sbirSearch = sbirRepo,
@@ -108,6 +114,8 @@ fun main(args: Array<String>) {
         usptoLookup = usptoLookup,
         usaSpendingLookup = UsaSpendingClient(httpTransport, apiCache, noCache = config.noCache),
         synthesizerLlm = synthesizerLlm,
+        documentSearch = docRepo,
+        documentStrategyOverrides = config.documentStrategyOverrides,
         hitlReplyParser = hitlParser,
         skipHitl = config.skipHitl,
         includeInlineJson = config.includeInlineJson,

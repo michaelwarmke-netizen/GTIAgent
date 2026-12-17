@@ -14,6 +14,7 @@ import com.govtech.intel.model.ScoredLandscape
 import com.govtech.intel.model.ScoringWeights
 import com.govtech.intel.model.VerifiedCitationRegistry
 import com.govtech.intel.observability.TokenCount
+import com.govtech.intel.storage.DocumentChunkMatch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -72,18 +73,34 @@ class GeminiSynthesizerLlmPort(
         landscape: ScoredLandscape,
         registry: VerifiedCitationRegistry,
         correctionFeedback: String?,
+    ): DossierSynthesisOutput = synthesizeWithDocuments(scope, landscape, registry, correctionFeedback, emptyList())
+
+    override suspend fun synthesizeWithDocuments(
+        scope: ScopeSpec,
+        landscape: ScoredLandscape,
+        registry: VerifiedCitationRegistry,
+        correctionFeedback: String?,
+        supportingDocuments: List<DocumentChunkMatch>,
     ): DossierSynthesisOutput = withContext(Dispatchers.IO) {
         val feedbackSection = if (!correctionFeedback.isNullOrBlank()) {
             "\nCORRECTION FEEDBACK FROM CITATION GUARDRAIL:\n$correctionFeedback\n"
         } else {
             ""
         }
+        val docsSection = if (supportingDocuments.isNotEmpty()) {
+            val formatted = supportingDocuments.joinToString("\n---\n") { doc ->
+                "[DOC:${doc.documentId}] (${doc.title}, ${doc.documentType}, chunk ${doc.chunkIndex}):\n${doc.contentText}"
+            }
+            "\nSUPPORTING DOCUMENTS (narrative context only; never alter deterministic scores or verdict):\n$formatted\n"
+        } else {
+            ""
+        }
         val prompt = """
             You are SynthesizerAgent producing a schema-enforced DossierSynthesisOutput for a GovTech Market-Gap & Build/Buy/Partner Dossier.
             Rules:
-            1. Use ONLY identifiers present in VerifiedCitationRegistry, formatted as [SBIR:<id>], [USPTO:<number>], or [USASpending:<award_id>].
-            2. Use ONLY dollar amounts present in ScoredLandscape or the policy thresholds ($1M, $5M).
-            3. Never invent contract IDs, patent numbers, or dollar figures in ANY field (executiveSummary, verdictNarrative, vendorDeepDives, caveatsMarkdown, or fullMarkdownNarrative).
+            1. Use ONLY identifiers present in VerifiedCitationRegistry, formatted as [SBIR:<id>], [USPTO:<number>], [USASpending:<award_id>], or [DOC:<id>].
+            2. Use ONLY dollar amounts present in ScoredLandscape, extracted from Supporting Documents, or the policy thresholds ($1M, $5M).
+            3. Never invent contract IDs, patent numbers, document IDs, or dollar figures in ANY field (executiveSummary, verdictNarrative, vendorDeepDives, caveatsMarkdown, or fullMarkdownNarrative).
             4. In fullMarkdownNarrative, include these 6 sections:
                1. Executive Header & Data Completeness Banner (only if degraded)
                2. Landscape Verdict
@@ -100,6 +117,7 @@ class GeminiSynthesizerLlmPort(
 
             VERIFIED CITATION REGISTRY:
             ${AppJson.withDefaults.encodeToString(registry)}
+            $docsSection
         """.trimIndent()
 
         val config = GenerateContentConfig.builder()

@@ -4,12 +4,12 @@
 
 **Blocked by:** 01: Tracer-bullet document ingestion (`docs add` & `docs list` for plain text and Markdown)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] A document search port and DuckDB-backed repository perform hybrid semantic and keyword retrieval over indexed document chunks, filtering to a single active strategy key per document type (defaulted from the registry and overridable via configuration)
-- [ ] Querying a database where document tables have not been created yet returns an empty result list cleanly without failing the workflow
-- [ ] A `search_documents` tool is registered and executed in parallel during the workflow's enrichment phase, saving retrieved document matches into session state for synthesis
-- [ ] Deterministic `Landscape Verdict`, `Vendor Classification`, `Classification Rationale`, and `Mill Risk Score` outputs are completely unchanged by retrieved document chunks
-- [ ] A `DOCUMENT` citation source and `[DOC:<id>]` tag format are supported by the synthesizer prompt and verified by the citation guardrail
-- [ ] Dollar figures and contract or patent identifiers appearing in retrieved document chunks are extracted into the verified citation registry so quoting them alongside `[DOC:<id>]` passes verification, while fabricated `[DOC]` tags or ungrounded numbers/IDs are still flagged and rejected
-- [ ] Unit tests verify active-strategy filtering, missing-table gracefulness, workflow wiring, citation verification for valid and hallucinated `[DOC]` quotes, and the 200-line file-length convention test remains green
+- [x] A document search port and DuckDB-backed repository perform hybrid semantic and keyword retrieval over indexed document chunks, filtering to a single active strategy key per document type (defaulted from the registry and overridable via configuration)
+- [x] Querying a database where document tables have not been created yet returns an empty result list cleanly without failing the workflow
+- [x] A `search_documents` tool is registered and executed in parallel during the workflow's enrichment phase, saving retrieved document matches into session state for synthesis
+- [x] Deterministic `Landscape Verdict`, `Vendor Classification`, `Classification Rationale`, and `Mill Risk Score` outputs are completely unchanged by retrieved document chunks
+- [x] A `DOCUMENT` citation source and `[DOC:<id>]` tag format are supported by the synthesizer prompt and verified by the citation guardrail
+- [x] Dollar figures and contract or patent identifiers appearing in retrieved document chunks are extracted into the verified citation registry so quoting them alongside `[DOC:<id>]` passes verification, while fabricated `[DOC]` tags or ungrounded numbers/IDs are still flagged and rejected
+- [x] Unit tests verify active-strategy filtering, missing-table gracefulness, workflow wiring, citation verification for valid and hallucinated `[DOC]` quotes, and the 200-line file-length convention test remains green

@@ -101,6 +101,8 @@ data class VerifiedCitationRegistry(
     val sbirIds: Set<String> = emptySet(),
     val usptoNumbers: Set<String> = emptySet(),
     val usaSpendingAwardIds: Set<String> = emptySet(),
+    val documentIds: Set<String> = emptySet(),
+    val documentExtractedIds: Set<String> = emptySet(),
     val allowedDollarAmounts: Set<Double> = emptySet(),
     val userInputExemptions: Set<String> = emptySet(),
 )

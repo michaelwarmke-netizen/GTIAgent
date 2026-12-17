@@ -12,6 +12,7 @@ import com.google.adk.kt.workflow.node
 import com.govtech.intel.agent.WorkflowStateHelpers.appendMcpCalls
 import com.govtech.intel.agent.WorkflowStateHelpers.lookupUsptoForVendor
 import com.govtech.intel.agent.WorkflowStateHelpers.readJsonState
+import com.govtech.intel.agent.WorkflowStateHelpers.readOptionalJsonState
 import com.govtech.intel.agent.WorkflowStateHelpers.timedNode
 import com.govtech.intel.clients.UsaSpendingLookupResult
 import com.govtech.intel.clients.UsptoLookupResult
@@ -126,7 +127,8 @@ internal object EnrichmentAndScoringNodes {
                     ?.let { runCatching { AppJson.withDefaults.decodeFromString<ScoredLandscape>(it) }.getOrNull() }
                     ?: LandscapeScorer.score(evidences, weights, deps.today, hitlIterations = 0)
 
-                val registry = VerifiedCitationRegistryBuilder.build(landscape, userPrompt)
+                val documentIntel = readOptionalJsonState<DocumentIntel>(context, SessionKeys.DOCUMENT_INTEL)
+                val registry = VerifiedCitationRegistryBuilder.build(landscape, userPrompt, documentIntel?.chunks.orEmpty())
                 context.updateState(SessionKeys.SCORING_WEIGHTS, AppJson.withDefaults.encodeToString(weights))
                 context.updateState(SessionKeys.SCORED_LANDSCAPE, AppJson.withDefaults.encodeToString(landscape))
                 context.updateState(SessionKeys.VERIFIED_CITATIONS, AppJson.withDefaults.encodeToString(registry))

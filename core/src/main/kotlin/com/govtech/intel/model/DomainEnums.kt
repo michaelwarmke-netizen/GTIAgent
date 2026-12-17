@@ -91,6 +91,7 @@ enum class CitationSource {
     SBIR,
     USPTO,
     USASPENDING,
+    DOCUMENT,
 }
 
 /** Final outcome of checking a generated narrative against the verified citation registry. */

@@ -35,8 +35,11 @@ internal object SynthesisNodes {
                 val landscape = readJsonState<ScoredLandscape>(context, SessionKeys.SCORED_LANDSCAPE)
                 val registry = readJsonState<VerifiedCitationRegistry>(context, SessionKeys.VERIFIED_CITATIONS)
                 val feedback = context.state[SessionKeys.SYNTH_FEEDBACK]?.toString()?.takeIf { it.isNotBlank() }
+                val docIntel = readOptionalJsonState<DocumentIntel>(context, SessionKeys.DOCUMENT_INTEL)
 
-                val synthesis = deps.synthesizerLlm.synthesize(scope, landscape, registry, feedback)
+                val synthesis = deps.synthesizerLlm.synthesizeWithDocuments(
+                    scope, landscape, registry, feedback, docIntel?.chunks.orEmpty(),
+                )
                 context.updateState(SessionKeys.SYNTH_PROJECTION, AppJson.withDefaults.encodeToString(synthesis))
                 context.updateState(SessionKeys.SYNTH_DRAFT, synthesis.fullMarkdownNarrative)
                 synthesis
@@ -131,5 +134,6 @@ internal object SynthesisNodes {
     private fun buildCorrectionFeedback(offending: List<String>, registry: VerifiedCitationRegistry): String =
         "Your previous draft contained unverified identifiers or dollar figures: ${offending.joinToString(", ")}. " +
             "Remove or replace them using ONLY verified citations: " +
-            "SBIR=${registry.sbirIds.take(15)}, USPTO=${registry.usptoNumbers.take(15)}, USASpending=${registry.usaSpendingAwardIds.take(15)}."
+            "SBIR=${registry.sbirIds.take(15)}, USPTO=${registry.usptoNumbers.take(15)}, " +
+                "USASpending=${registry.usaSpendingAwardIds.take(15)}, DOC=${registry.documentIds.take(15)}."
 }

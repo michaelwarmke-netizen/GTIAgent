@@ -20,6 +20,7 @@ import com.govtech.intel.model.ToolErrorPayload
 import com.govtech.intel.model.VendorEvidence
 import com.govtech.intel.resolution.CompanyNameNormalizer
 import com.govtech.intel.scoring.LandscapeScorer
+import com.govtech.intel.storage.DocumentSearchPort
 import com.govtech.intel.storage.SbirSearchPort
 import com.govtech.intel.storage.SbirVendorMatch
 import kotlinx.coroutines.CancellationException
@@ -36,6 +37,8 @@ class GovTechLocalTools(
     private val sbirSearch: SbirSearchPort,
     private val embeddingClient: EmbeddingClient?,
     private val usaSpendingLookup: UsaSpendingLookupPort,
+    private val documentSearch: DocumentSearchPort = DocumentSearchPort { _, _, _, _ -> emptyList() },
+    private val documentStrategyOverrides: Map<String, String> = emptyMap(),
     private val today: LocalDate = LocalDate.now(),
     private val knownSecrets: Collection<String> = emptyList(),
 ) {
@@ -52,15 +55,30 @@ class GovTechLocalTools(
         val boundedLimit = (limit ?: 20).coerceIn(1, 50)
 
         return runCatching {
-            val queryVector = runCatching {
-                embeddingClient
-                    ?.embedBatch(listOf(scope.semanticQuery.ifBlank { scope.capabilityAreaSummary }), EmbeddingTaskType.RETRIEVAL_QUERY)
-                    ?.firstOrNull()
-            }.getOrNull()
-            val matches = sbirSearch.searchVendors(scope, queryVector, limit = boundedLimit)
+            val matches = sbirSearch.searchVendors(scope, embedQuery(scope), limit = boundedLimit)
             mapOf("status" to "OK", "vendorCount" to matches.size, "result" to AppJson.withDefaults.encodeToString(SbirIntel(matches)))
         }.onFailure { if (it is CancellationException) throw it }.getOrElse { error ->
             upstreamError(error.message ?: "Local SBIR DuckDB search failed.", retryable = false)
+        }
+    }
+
+    /**
+     * Searches indexed local supporting documents using hybrid semantic and keyword matching
+     * over a single active chunking strategy partition per document type.
+     */
+    @Tool(name = TOOL_SEARCH_DOCUMENTS)
+    suspend fun searchDocuments(
+        @Param("Serialized ScopeSpec JSON for the target Capability Area.") scopeJson: String,
+        @Param("Maximum number of document chunks to return.") limit: Int? = null,
+    ): Map<String, Any?> {
+        val scope = decodeOrNull<ScopeSpec>(scopeJson)
+            ?: return invalidInputError("Invalid ScopeSpec JSON provided to $TOOL_SEARCH_DOCUMENTS.")
+        val boundedLimit = (limit ?: 8).coerceIn(1, 25)
+        return runCatching {
+            val matches = documentSearch.searchDocuments(scope, embedQuery(scope), boundedLimit, documentStrategyOverrides)
+            mapOf("status" to "OK", "chunkCount" to matches.size, "result" to AppJson.withDefaults.encodeToString(DocumentIntel(matches)))
+        }.onFailure { if (it is CancellationException) throw it }.getOrElse { error ->
+            upstreamError(error.message ?: "Local supporting document search failed.", retryable = false)
         }
     }
 
@@ -149,6 +167,12 @@ class GovTechLocalTools(
         )
     }.onFailure { if (it is CancellationException) throw it }.getOrElse { UsaSpendingLookupResult.unavailable() }
 
+    private suspend fun embedQuery(scope: ScopeSpec): FloatArray? = runCatching {
+        embeddingClient
+            ?.embedBatch(listOf(scope.semanticQuery.ifBlank { scope.capabilityAreaSummary }), EmbeddingTaskType.RETRIEVAL_QUERY)
+            ?.firstOrNull()
+    }.getOrNull()
+
     private inline fun <reified T> decodeOrNull(raw: String): T? =
         runCatching { AppJson.withDefaults.decodeFromString<T>(raw) }.getOrNull()
 
@@ -169,5 +193,8 @@ class GovTechLocalTools(
 
         /** Registered ADK tool name for deterministic landscape scoring. */
         const val TOOL_SCORE_LANDSCAPE = "score_govtech_landscape"
+
+        /** Registered ADK tool name for hybrid supporting-document chunk search. */
+        const val TOOL_SEARCH_DOCUMENTS = "search_documents"
     }
 }

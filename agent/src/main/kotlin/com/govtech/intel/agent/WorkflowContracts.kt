@@ -17,6 +17,8 @@ import com.govtech.intel.model.VerifiedCitationRegistry
 import com.govtech.intel.observability.AuditLogger
 import com.govtech.intel.observability.CacheStatsTracker
 import com.govtech.intel.observability.TokenUsage
+import com.govtech.intel.storage.DocumentChunkMatch
+import com.govtech.intel.storage.DocumentSearchPort
 import com.govtech.intel.storage.SbirSearchPort
 import com.govtech.intel.storage.SbirVendorMatch
 import kotlinx.serialization.Serializable
@@ -38,6 +40,18 @@ fun interface SynthesizerLlmPort {
         correctionFeedback: String?,
     ): DossierSynthesisOutput
 
+    /**
+     * Drafts a [DossierSynthesisOutput] with optional retrieved [supportingDocuments]
+     * for grounded narrative context. Defaults to delegating to [synthesize].
+     */
+    suspend fun synthesizeWithDocuments(
+        scope: ScopeSpec,
+        landscape: ScoredLandscape,
+        registry: VerifiedCitationRegistry,
+        correctionFeedback: String?,
+        supportingDocuments: List<DocumentChunkMatch>,
+    ): DossierSynthesisOutput = synthesize(scope, landscape, registry, correctionFeedback)
+
     companion object {
         /** Adapts a plain-Markdown synthesizer lambda into a [SynthesizerLlmPort]. */
         fun fromMarkdown(
@@ -56,6 +70,8 @@ data class WorkflowDependencies(
     val usptoLookup: UsptoLookupPort,
     val usaSpendingLookup: UsaSpendingLookupPort,
     val synthesizerLlm: SynthesizerLlmPort,
+    val documentSearch: DocumentSearchPort = DocumentSearchPort { _, _, _, _ -> emptyList() },
+    val documentStrategyOverrides: Map<String, String> = emptyMap(),
     val hitlReplyParser: HitlReplyParser = HitlReplyParser(),
     val today: LocalDate = LocalDate.now(),
     val skipHitl: Boolean = false,
@@ -81,6 +97,10 @@ data class SpendIntel(
     val nonSbirIncumbents: List<NonSbirIncumbent>,
 )
 
+/** Wrapper storing retrieved supporting document chunks in workflow session state. */
+@Serializable
+data class DocumentIntel(val chunks: List<DocumentChunkMatch>)
+
 /** Canonical ADK session-state keys read and written across workflow nodes. */
 object SessionKeys {
     const val USER_PROMPT = "_user_prompt"
@@ -88,6 +108,7 @@ object SessionKeys {
     const val SBIR_INTEL = "sbir_intel"
     const val IP_INTEL = "ip_intel"
     const val SPEND_INTEL = "spend_intel"
+    const val DOCUMENT_INTEL = "document_intel"
     const val SCORING_WEIGHTS = "scoring_weights"
     const val SCORED_LANDSCAPE = "scored_landscape"
     const val VERIFIED_CITATIONS = "verified_citations"

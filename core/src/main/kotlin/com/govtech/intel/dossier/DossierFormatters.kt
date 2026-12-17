@@ -50,6 +50,7 @@ internal object DossierFormatters {
         CitationSource.SBIR -> "[SBIR:$id]"
         CitationSource.USPTO -> "[USPTO:$id]"
         CitationSource.USASPENDING -> "[USASpending:$id]"
+        CitationSource.DOCUMENT -> "[DOC:$id]"
     }
 
     private fun formatStatusDollars(status: SourceStatus, amount: Double): String = when (status) {
