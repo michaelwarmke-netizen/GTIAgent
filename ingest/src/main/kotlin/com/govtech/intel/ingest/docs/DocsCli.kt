@@ -69,6 +69,8 @@ object DocsCli {
                 dbPath = parsed.dbPath ?: config.sbirDbPath,
                 skipEmbeddings = parsed.skipEmbeddings,
                 batchSize = parsed.batchSize,
+                disableOcr = parsed.disableOcr,
+                maxExtractedChars = parsed.maxExtractedChars,
             ),
         )
         out("Document ingestion complete: runId=${summary.runId}")
@@ -88,6 +90,8 @@ object DocsCli {
         val skipEmbeddings: Boolean = false,
         val maxRpm: Int = 60,
         val batchSize: Int = 100,
+        val disableOcr: Boolean = false,
+        val maxExtractedChars: Int = DocumentAddOptions.DEFAULT_MAX_EXTRACTED_CHARS,
     )
 
     private fun parseAddArgs(args: List<String>): AddArgs {
@@ -96,6 +100,8 @@ object DocsCli {
         var skipEmbeddings = false
         var maxRpm = 60
         var batchSize = 100
+        var disableOcr = false
+        var maxExtractedChars = DocumentAddOptions.DEFAULT_MAX_EXTRACTED_CHARS
         var i = 0
         fun nextValue(flag: String): String {
             require(i + 1 < args.size) { "Missing value for CLI flag '$flag'." }
@@ -105,6 +111,8 @@ object DocsCli {
             when (val token = args[i]) {
                 "--db" -> dbPath = Path.of(nextValue(token))
                 "--skip-embeddings" -> skipEmbeddings = true
+                "--disable-ocr" -> disableOcr = true
+                "--max-chars" -> maxExtractedChars = nextValue(token).toInt()
                 "--max-rpm" -> maxRpm = nextValue(token).toInt()
                 "--batch-size" -> batchSize = nextValue(token).toInt()
                 else -> {
@@ -115,7 +123,7 @@ object DocsCli {
             i++
         }
         require(paths.isNotEmpty()) { "docs add requires at least one file or directory path." }
-        return AddArgs(paths, dbPath, skipEmbeddings, maxRpm, batchSize)
+        return AddArgs(paths, dbPath, skipEmbeddings, maxRpm, batchSize, disableOcr, maxExtractedChars)
     }
 
     private fun parseDbFlag(args: List<String>): Path? {
@@ -136,7 +144,7 @@ object DocsCli {
 
     private fun usageText(): String = """
         Usage:
-          docs add <path...> [--db <path>] [--skip-embeddings] [--max-rpm <n>] [--batch-size <n>]
+          docs add <path...> [--db <path>] [--skip-embeddings] [--disable-ocr] [--max-chars <n>] [--max-rpm <n>] [--batch-size <n>]
           docs list [--db <path>]
     """.trimIndent()
 }

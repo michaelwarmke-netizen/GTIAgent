@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<capabilities>
+  <capability id="cap-1">
+    <name>Autonomous Buoy Relay</name>
+    <summary>Low-profile maritime communications relay supporting line-of-sight links.</summary>
+  </capability>
+  <capability id="cap-2">
+    <name>Optical Beacon</name>
+    <summary>Short-range infrared docking marker for night recovery operations.</summary>
+  </capability>
+</capabilities>

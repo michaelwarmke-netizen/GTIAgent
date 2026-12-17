@@ -1,6 +1,6 @@
 /**
- * Data models, options, and run summaries for indexing supporting documents
- * (such as plain text and Markdown notes) into the local DuckDB database.
+ * Data models, options, and run summaries for indexing multi-format supporting
+ * documents into the local DuckDB database.
  */
 package com.govtech.intel.ingest.docs
 
@@ -17,6 +17,16 @@ enum class DocumentType(
 ) {
     PLAIN_TEXT("plain_text", "text/plain"),
     MARKDOWN("markdown", "text/markdown"),
+    HTML("html", "text/html"),
+    PDF("pdf", "application/pdf"),
+    WORD("word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    PRESENTATION("presentation", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    SPREADSHEET("spreadsheet", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    CSV("csv", "text/csv"),
+    TSV("tsv", "text/tab-separated-values"),
+    JSON("json", "application/json"),
+    XML("xml", "application/xml"),
+    YAML("yaml", "application/x-yaml"),
     ;
 
     companion object {
@@ -24,6 +34,20 @@ enum class DocumentType(
         fun fromKey(key: String): DocumentType? = entries.firstOrNull { it.key == key }
     }
 }
+
+/** Result of MIME-type classification for a single file. */
+data class DetectedFormat(
+    val documentType: DocumentType?,
+    val mimeType: String,
+)
+
+/** Per-document parsing safeguards and OCR settings. */
+data class ParseOptions(
+    /** When true, skips Tesseract OCR even for scanned image-only PDFs. */
+    val disableOcr: Boolean = false,
+    /** Maximum extracted character count allowed before rejecting a document as oversized. */
+    val maxExtractedChars: Int = DocumentAddOptions.DEFAULT_MAX_EXTRACTED_CHARS,
+)
 
 /** Named chunking configuration used to partition stored document chunks. */
 data class ChunkingStrategySpec(
@@ -63,10 +87,26 @@ data class DocumentAddOptions(
     val skipEmbeddings: Boolean = false,
     /** Number of unique chunks sent per embedding API batch request. */
     val batchSize: Int = 100,
+    /** When true, disables automatic Tesseract OCR on scanned PDFs. */
+    val disableOcr: Boolean = false,
+    /** Maximum extracted characters permitted per document. */
+    val maxExtractedChars: Int = DEFAULT_MAX_EXTRACTED_CHARS,
+    /** Maximum raw file size in bytes permitted before rejecting a file as oversized. */
+    val maxFileSizeBytes: Long = DEFAULT_MAX_FILE_SIZE_BYTES,
 ) {
     init {
         require(targetPaths.isNotEmpty()) { "At least one file or directory path is required." }
         require(batchSize > 0) { "batchSize must be positive." }
+        require(maxExtractedChars > 0) { "maxExtractedChars must be positive." }
+        require(maxFileSizeBytes > 0) { "maxFileSizeBytes must be positive." }
+    }
+
+    /** Extracts the parsing subset of options for [DocumentParserRouter]. */
+    fun toParseOptions(): ParseOptions = ParseOptions(disableOcr = disableOcr, maxExtractedChars = maxExtractedChars)
+
+    companion object {
+        const val DEFAULT_MAX_EXTRACTED_CHARS = 500_000
+        const val DEFAULT_MAX_FILE_SIZE_BYTES = 50L * 1024 * 1024
     }
 }
 

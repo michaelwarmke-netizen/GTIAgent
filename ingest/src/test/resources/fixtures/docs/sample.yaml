@@ -1,0 +1,6 @@
+domain: maritime-autonomy
+review_cycle: quarterly
+priorities:
+  - shallow water bathymetry
+  - salt fog durability
+  - low power telemetry

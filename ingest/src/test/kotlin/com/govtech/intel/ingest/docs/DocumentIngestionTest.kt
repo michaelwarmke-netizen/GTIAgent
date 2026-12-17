@@ -78,7 +78,7 @@ class DocumentIngestionTest {
         Files.copy(fixturePath("field_memo.txt"), corpus.resolve("field_memo.txt"))
         Files.copy(fixturePath("maritime_notes.md"), nested.resolve("maritime_notes.md"))
         Files.writeString(corpus.resolve(".hidden.txt"), "should be ignored")
-        Files.writeString(corpus.resolve("ignored.bin"), "binary")
+        Files.write(corpus.resolve("ignored.bin"), byteArrayOf(0x00, 0x01, 0x02, 0x03, 0x7F))
 
         DriverManager.getConnection("jdbc:duckdb:").use { conn ->
             // Seed a pre-existing SBIR table to ensure it stays untouched.
@@ -101,8 +101,8 @@ class DocumentIngestionTest {
             val summary = pipeline.add(DocumentAddOptions(targetPaths = listOf(corpus), dbPath = tempDir.resolve("unused")))
             assertEquals(2, summary.filesAdded)
             assertEquals(0, summary.filesUpdated)
-            assertEquals(1, summary.filesSkipped) // ignored.bin skipped during directory walk
-            assertEquals(0, summary.filesFailed)
+            assertEquals(0, summary.filesSkipped)
+            assertEquals(1, summary.filesFailed) // ignored.bin isolated as failed
             assertTrue(summary.chunksWritten >= 5)
             assertEquals(summary.chunksWritten, summary.embeddingsNew)
             assertEquals(2, parser.parseCalls)
@@ -111,11 +111,13 @@ class DocumentIngestionTest {
             assertEquals(1, countRows(conn, "sbir_awards"))
             assertEquals(1, countRows(conn, "document_ingestion_runs"))
 
-            // Verify docs list metadata.
+            // Verify docs list metadata (2 indexed + 1 failed unsupported binary).
             val listed = pipeline.listDocuments(tempDir.resolve("unused"))
-            assertEquals(2, listed.size)
+            assertEquals(3, listed.size)
             val txtDoc = listed.first { it.documentType == "plain_text" }
             val mdDoc = listed.first { it.documentType == "markdown" }
+            val failedDoc = listed.first { it.status == "failed" }
+            assertEquals("ignored.bin", failedDoc.title)
             assertEquals("recursive:140:0", txtDoc.activeStrategyKey)
             assertEquals("markdown_heading:240:0", mdDoc.activeStrategyKey)
             assertEquals("indexed", txtDoc.status)
@@ -129,7 +131,8 @@ class DocumentIngestionTest {
             val rerun = pipeline.add(DocumentAddOptions(targetPaths = listOf(corpus), dbPath = tempDir.resolve("unused")))
             assertEquals(0, rerun.filesAdded)
             assertEquals(0, rerun.filesUpdated)
-            assertEquals(3, rerun.filesSkipped)
+            assertEquals(2, rerun.filesSkipped)
+            assertEquals(1, rerun.filesFailed)
             assertEquals(0, rerun.chunksWritten)
             assertEquals(0, rerun.embeddingsNew)
             assertEquals(2, parser.parseCalls)
@@ -208,7 +211,7 @@ class DocumentIngestionTest {
         val txtFile = tempDir.resolve("memo.txt")
         val unsupported = tempDir.resolve("archive.zip")
         Files.copy(fixturePath("field_memo.txt"), txtFile)
-        Files.writeString(unsupported, "not supported")
+        Files.write(unsupported, byteArrayOf(0x00, 0x01, 0x02, 0x03, 0x7F))
 
         // Listing before any DB exists returns friendly empty message.
         val emptyOut = mutableListOf<String>()

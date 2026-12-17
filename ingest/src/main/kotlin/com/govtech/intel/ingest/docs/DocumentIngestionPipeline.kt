@@ -1,6 +1,6 @@
 /**
- * Orchestrates incremental, content-addressed ingestion and listing of supporting
- * plain-text and Markdown documents in the local DuckDB database.
+ * Orchestrates incremental, content-addressed ingestion and listing of multi-format
+ * supporting documents in the local DuckDB database.
  */
 package com.govtech.intel.ingest.docs
 
@@ -13,9 +13,9 @@ import java.time.Clock
 import java.util.UUID
 
 /**
- * Coordinates file discovery, unchanged-file skipping, LangChain4j parsing and
- * chunking, content-addressed embedding reuse, and transactional DuckDB writes.
- * Accepts an injectable [connectionProvider] for offline in-memory DuckDB tests.
+ * Coordinates file discovery, MIME classification, unchanged-file skipping,
+ * off-the-shelf parsing and chunking, content-addressed embedding reuse, failure
+ * isolation, and transactional DuckDB writes.
  */
 class DocumentIngestionPipeline(
     private val embeddingClient: EmbeddingClient? = null,
@@ -26,7 +26,8 @@ class DocumentIngestionPipeline(
 ) {
     /**
      * Adds or incrementally updates all discovered files under [options].targetPaths.
-     * Unchanged files skip parsing, embedding, and document/chunk database writes.
+     * Unchanged files skip parsing, embedding, and document/chunk writes; invalid
+     * files are recorded as failed without aborting the rest of the batch.
      */
     suspend fun add(options: DocumentAddOptions): DocumentAddSummary {
         val startedAt = clock.instant()
@@ -37,37 +38,10 @@ class DocumentIngestionPipeline(
         return withConnection(options.dbPath) { conn ->
             DocumentSchema.ensureTables(conn)
             for (file in files) {
-                processFile(conn, file, activeEmbedder, options.batchSize, counters)
+                processFileSafely(conn, file, activeEmbedder, options, counters)
             }
-            val summary = DocumentAddSummary(
-                runId = UUID.randomUUID().toString(),
-                filesAdded = counters.added,
-                filesUpdated = counters.updated,
-                filesSkipped = counters.skipped,
-                filesFailed = counters.failed,
-                chunksWritten = counters.chunksWritten,
-                embeddingsNew = counters.embeddingStats.embeddedNew,
-                embeddingsReused = counters.embeddingStats.embeddedReused,
-            )
-            DocumentStore.recordRun(
-                conn,
-                DocumentRunRecord(
-                    runId = summary.runId,
-                    command = "add",
-                    targetPaths = options.targetPaths,
-                    embeddingModel = activeEmbedder?.modelName.orEmpty(),
-                    dimensions = activeEmbedder?.dimensions ?: 0,
-                    filesAdded = summary.filesAdded,
-                    filesUpdated = summary.filesUpdated,
-                    filesSkipped = summary.filesSkipped,
-                    filesFailed = summary.filesFailed,
-                    chunksWritten = summary.chunksWritten,
-                    embeddingsNew = summary.embeddingsNew,
-                    embeddingsReused = summary.embeddingsReused,
-                    startedAt = startedAt,
-                    completedAt = clock.instant(),
-                ),
-            )
+            val summary = counters.toSummary(UUID.randomUUID().toString())
+            DocumentStore.recordRun(conn, counters.toRunRecord(summary, options, activeEmbedder, startedAt, clock.instant()))
             summary
         }
     }
@@ -78,24 +52,46 @@ class DocumentIngestionPipeline(
         return withConnection(dbPath) { conn -> DocumentStore.listDocuments(conn) }
     }
 
-    private suspend fun processFile(
+    private suspend fun processFileSafely(
         conn: Connection,
         file: DiscoveredFile,
         embedder: EmbeddingClient?,
-        batchSize: Int,
+        options: DocumentAddOptions,
         counters: RunCounters,
     ) {
-        val docType = registry.detectType(file.path)
-        if (docType == null) {
-            if (!file.explicit) {
-                counters.skipped++
-                return
+        var detectedTypeKey = "unknown"
+        var detectedMime = "application/octet-stream"
+        try {
+            val sizeBytes = Files.size(file.path)
+            require(sizeBytes > 0L) { "Document is empty (0 bytes)." }
+            require(sizeBytes <= options.maxFileSizeBytes) {
+                "File size ($sizeBytes bytes) exceeds maximum limit of ${options.maxFileSizeBytes} bytes."
             }
-            recordFailure(conn, file, "unknown", "application/octet-stream", "Unsupported file extension: ${file.path.fileName}")
-            counters.failed++
-            return
-        }
 
+            val detected = registry.detectFormat(file.path)
+            detectedMime = detected.mimeType
+            val docType = detected.documentType
+                ?: throw IllegalArgumentException("Unsupported file type: $detectedMime")
+            detectedTypeKey = docType.key
+
+            processSupportedFile(conn, file, docType, detectedMime, sizeBytes, embedder, options, counters)
+        } catch (ex: Exception) {
+            val message = ex.message?.takeIf { it.isNotBlank() } ?: ex.javaClass.simpleName
+            recordFailure(conn, file, detectedTypeKey, detectedMime, message)
+            counters.failed++
+        }
+    }
+
+    private suspend fun processSupportedFile(
+        conn: Connection,
+        file: DiscoveredFile,
+        docType: DocumentType,
+        mimeType: String,
+        sizeBytes: Long,
+        embedder: EmbeddingClient?,
+        options: DocumentAddOptions,
+        counters: RunCounters,
+    ) {
         val normalizedPath = file.path.toAbsolutePath().normalize().toString()
         val strategy = registry.defaultStrategyFor(docType)
         val fileSha256 = Hashing.sha256File(file.path)
@@ -107,10 +103,11 @@ class DocumentIngestionPipeline(
         }
 
         val now = clock.instant()
-        val document = registry.parse(file.path)
+        val document = registry.parse(file.path, docType, options.toParseOptions())
         val chunks = registry.chunk(document, strategy)
+        require(chunks.isNotEmpty()) { "Document produced no indexable chunks." }
         if (embedder != null) {
-            counters.embeddingStats += DocumentEmbeddingStage.embedMissingChunks(conn, chunks, embedder, batchSize, now)
+            counters.embeddingStats += DocumentEmbeddingStage.embedMissingChunks(conn, chunks, embedder, options.batchSize, now)
         }
 
         val record = StoredDocument(
@@ -119,9 +116,9 @@ class DocumentIngestionPipeline(
             sourceRoot = file.sourceRoot?.toAbsolutePath()?.normalize()?.toString(),
             title = DocumentFileDiscovery.deriveTitle(file.path, docType, document.text()),
             documentType = docType.key,
-            mimeType = docType.defaultMimeType,
+            mimeType = mimeType,
             contentSha256 = fileSha256,
-            sizeBytes = Files.size(file.path),
+            sizeBytes = sizeBytes,
             activeStrategyKey = strategy.key,
             status = DocumentStatus.INDEXED.key,
             errorMessage = null,
@@ -139,10 +136,8 @@ class DocumentIngestionPipeline(
         strategyKey: String,
         embedder: EmbeddingClient?,
     ): Boolean {
-        if (existing == null) return false
-        if (existing.status != DocumentStatus.INDEXED.key) return false
-        if (existing.contentSha256 != fileSha256) return false
-        if (existing.activeStrategyKey != strategyKey) return false
+        if (existing == null || existing.status != DocumentStatus.INDEXED.key) return false
+        if (existing.contentSha256 != fileSha256 || existing.activeStrategyKey != strategyKey) return false
         val existingHashes = DocumentChunkStore.loadChunkHashes(conn, existing.documentId, strategyKey).values
         if (existingHashes.isEmpty()) return false
         if (embedder == null) return true
@@ -156,19 +151,11 @@ class DocumentIngestionPipeline(
         DocumentStore.upsertDocument(
             conn,
             StoredDocument(
-                documentId = DocumentIds.forSourcePath(normalizedPath),
-                sourcePath = normalizedPath,
-                sourceRoot = file.sourceRoot?.toAbsolutePath()?.normalize()?.toString(),
-                title = file.path.fileName?.toString().orEmpty(),
-                documentType = typeKey,
-                mimeType = mimeType,
-                contentSha256 = "",
-                sizeBytes = if (Files.isRegularFile(file.path)) Files.size(file.path) else 0L,
-                activeStrategyKey = "",
-                status = DocumentStatus.FAILED.key,
-                errorMessage = message,
-                indexedAt = now,
-                updatedAt = now,
+                DocumentIds.forSourcePath(normalizedPath), normalizedPath,
+                file.sourceRoot?.toAbsolutePath()?.normalize()?.toString(),
+                file.path.fileName?.toString().orEmpty(), typeKey, mimeType, "",
+                if (Files.isRegularFile(file.path)) Files.size(file.path) else 0L,
+                "", DocumentStatus.FAILED.key, message.take(1_000), now, now,
             ),
         )
     }
@@ -182,12 +169,27 @@ class DocumentIngestionPipeline(
         }
     }
 
-    private class RunCounters(
-        var added: Int = 0,
-        var updated: Int = 0,
-        var skipped: Int = 0,
-        var failed: Int = 0,
-        var chunksWritten: Int = 0,
-        var embeddingStats: EmbeddingStats = EmbeddingStats(),
-    )
+    private class RunCounters {
+        var added = 0
+        var updated = 0
+        var skipped = 0
+        var failed = 0
+        var chunksWritten = 0
+        var embeddingStats = EmbeddingStats()
+        fun toSummary(runId: String) = DocumentAddSummary(
+            runId, added, updated, skipped, failed, chunksWritten,
+            embeddingStats.embeddedNew, embeddingStats.embeddedReused,
+        )
+        fun toRunRecord(
+            s: DocumentAddSummary,
+            opts: DocumentAddOptions,
+            embedder: EmbeddingClient?,
+            startedAt: java.time.Instant,
+            completedAt: java.time.Instant,
+        ) = DocumentRunRecord(
+            s.runId, "add", opts.targetPaths, embedder?.modelName.orEmpty(), embedder?.dimensions ?: 0,
+            s.filesAdded, s.filesUpdated, s.filesSkipped, s.filesFailed,
+            s.chunksWritten, s.embeddingsNew, s.embeddingsReused, startedAt, completedAt,
+        )
+    }
 }
