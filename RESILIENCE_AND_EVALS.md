@@ -13,7 +13,7 @@ If you are coming into the repository for the first time and want a story-style 
 | Eval dataset design rationale | [Evaluation Dataset Design Rationale](#evaluation-dataset-design-rationale) |
 | CI gate logic | [CI Gate Logic](#ci-gate-logic) |
 | Product vs. agent vs. coding-tool checks | [What Each Check Tests](#what-each-check-tests-product-vs-agent-vs-coding-tool-setup) |
-| Separate requirement-to-test check, instruction decision & expected-answer owner | [Traceability, Instruction Decisions & Ground-Truth Ownership](#traceability-instruction-decisions--ground-truth-ownership) |
+| Expected-answer owner | [Who Decides What the "Right" Answer Is](#who-decides-what-the-right-answer-is) |
 | Actual comparison outputs, manual trial & untested model claims | [Working Comparisons, Manual Trial & Untested Claims](#working-comparisons-manual-trial--untested-claims) |
 
 ---
@@ -55,12 +55,12 @@ If an LLM call fails with a non-retriable error or exhausts **both** the primary
 
 ## Context Management Approach
 
-Context grows in two places—across turns of a conversation and inside a single large prompt—so the agent manages both layers explicitly using fast, local, deterministic logic (and emits a `CONTEXT_BUDGET` audit event on every budgeted call).
+Context grows in two places—across turns of a conversation and inside a single large prompt—so the agent manages both layers explicitly (and emits a `CONTEXT_BUDGET` audit event on every budgeted call). Rather than replaying an entire conversation or blindly truncating text, it combines three strategies: **session-level compaction** to summarize older history, a **sliding-window approach** that keeps only the most recent intake turns (`GTI_INTAKE_TURN_WINDOW`, default `3`) and drops the oldest turns first if still over budget, and **priority-tiered budgeting** to keep critical context pinned while trimming or compacting lower-priority sections.
 
 ### Layer 1: Session-Level Compaction (Multi-Turn History)
 - [GovTechWorkflowFactory.kt](agent/src/main/kotlin/com/govtech/intel/agent/GovTechWorkflowFactory.kt) wires Google ADK's built-in `EventsCompactionConfig` with configurable `GTI_COMPACTION_TOKEN_THRESHOLD` (default `8000`) and `GTI_COMPACTION_RETENTION_SIZE` (default `6`).
 - In **live mode**, compaction uses ADK's `LlmEventSummarizer` wrapped in `ResilientGeminiAdkModel` (so summarization inherits retry, jitter, and failover). In **`--mock-llm` and offline test mode**, it uses the zero-cost `DeterministicEventSummarizer` ([SessionCompactionSupport.kt](agent/src/main/kotlin/com/govtech/intel/agent/SessionCompactionSupport.kt)).
-- At intake, `SessionContextExtractor` feeds only the latest compacted summary plus a sliding window of the most recent turns (`GTI_INTAKE_TURN_WINDOW`, default `3`) so follow-up questions keep context without replaying unbounded transcripts.
+- At intake, `SessionContextExtractor` feeds the latest compacted summary along with prior turns, which `PromptBudgeter` then caps to the sliding window (`GTI_INTAKE_TURN_WINDOW`, default `3`) so follow-up questions keep context without replaying unbounded transcripts.
 
 ### Layer 2: Prompt-Level Priority Budgeting (Single Call)
 [PromptBudgeter.kt](core/src/main/kotlin/com/govtech/intel/context/PromptBudgeter.kt) uses Gemini-first token counting via [TokenCounter.kt](core/src/main/kotlin/com/govtech/intel/context/TokenCounter.kt) (`models.countTokens` when a Gemini model and client are configured), automatically falling back to a fast local ~4-characters-per-token heuristic for unsupported models, `--mock-llm` / offline runs, or count lookup failures. It enforces `GTI_MAX_PROMPT_TOKENS` (default `24000`) in strict tier order:
@@ -145,23 +145,11 @@ unit-tests (./gradlew test)
 
 ---
 
-## Traceability, Instruction Decisions & Ground-Truth Ownership
-
-### Requirement Linked to a Test Checked Separately
-- **Requirement (Ticket 04):** Retrieved supporting document chunks must be wired into the workflow for `[DOC:<id>]` citation verification (accepting grounded quotes and rejecting hallucinated tags), while leaving deterministic **Landscape Verdict**, **Vendor Classification**, **Classification Rationale**, and **Mill Risk Score** completely unchanged.
-- **Test checked separately:** `./gradlew :agent:test --tests com.govtech.intel.agent.DocumentRetrievalWorkflowTest --rerun-tasks`
-- **Observed result (2026-12-18):** `1` test run, `0` failures, `0` skipped, `0.383s` — `retrieves supporting docs in parallel, verifies DOC citations, and leaves deterministic scores unchanged()` **PASSED**. It runs the full workflow twice (with 0 docs vs. 1 doc), forces a hallucinated `[DOC:doc-does-not-exist]` on attempt 1 (verifying retry -> `VERIFIED_AFTER_RETRY`), and asserts that the verdict, classification, rationale, and mill risk score are identical across both runs.
-
-### Decisions on Proposed Instruction / Policy Changes (Based on Test Results)
-1. **Kept — Synthesizer `[DOC:<id>]` instruction update** ([GeminiLlmPorts.kt](agent/src/main/kotlin/com/govtech/intel/agent/GeminiLlmPorts.kt)): Added `[DOC:<id>]` citation rules and explicit "narrative context only; never alter deterministic scores or verdict" framing to `SYSTEM_INSTRUCTIONS`. **Why kept:** `DocumentRepositoryAndCitationTest` and `DocumentRetrievalWorkflowTest` passed, confirming grounded `[DOC:<id>]` quotes and extracted dollars/PIIDs pass while fabricated `[DOC:...]` and misattributed `[SBIR:...]` tags are rejected.
-2. **Kept — `AGENTS.md` 200-line file limit** (rather than relaxing it during Ticket 03): During Ticket 03, `FileLengthConventionTest` failed and flagged `DocumentIngestionPipeline.kt` at **201 lines** (1 line over). **Why kept:** The automated check caught real size drift in 2 seconds and prompted a clean compaction back under 200 lines, keeping files easy to read.
-3. **Rejected — Fallback embedding model & silent Dossier fallback on LLM failure:** We intentionally kept zero fallback embedding model and routed LLM exhaustion to a terminal error node instead of the deterministic template. **Why rejected:** `EmbeddingAndHttpRetryTest` and `ResilientModelCallerTest` confirm these paths fail/degrade honestly (keyword-only search on query failure; prominent redacted error on LLM exhaustion) without mixing incompatible vector spaces or hiding outages behind template prose.
-
-### Who Controls the Expected Answer
-- **Repository maintainer / team (human):** Owns the canonical business rules, deterministic scoring thresholds, dimension weights, `-PfullEvalMinScore` threshold, and final acceptance. Tickets 01–04 were explicitly reviewed and approved by the user; all 10 tickets remain marked `ready-for-human` in `.scratch/rag-ingestion-resilience-evals/issues/` for final sign-off.
-- **External authoritative schemas:** Control federal contract identifier formats (PIID), patent numbers (USPTO), and HTTP status-code semantics.
-- **End user:** Controls the live **Capability Area** prompt, optional HITL weight adjustments, and any prompt-echoed IDs/dollars exempted by the citation registry.
-- **Coding agent (honest disclosure):** Does **not** own final acceptance. However, because the coding agent authored the mocked fixtures in `SmokeEvalTest` and `FullEvalTest`, a human reviewer should audit those test cases independently so the agent is not solely grading its own work.
+## Who Decides What the "Right" Answer Is
+- **Project maintainer / team (human):** Owns the core business rules, scoring cutoffs, evaluation weights, the minimum passing score (`-PfullEvalMinScore`), and final sign-off. Tickets 01–04 were reviewed and approved by the user; all 10 tickets remain marked `ready-for-human` in `.scratch/rag-ingestion-resilience-evals/issues/` for final approval.
+- **Outside standards:** Official U.S. government formats define federal contract IDs (Procurement Instrument Identifiers, or PIIDs) and patent numbers (U.S. Patent and Trademark Office, or USPTO), and standard web rules define HTTP status codes.
+- **End user:** Chooses the **Capability Area** question, any optional human-in-the-loop (HITL) ranking-weight tweaks, and any IDs or dollar figures they type directly into their prompt.
+- **Coding agent (honest note):** Does **not** have final approval. Because the agent wrote the sample test data used in `SmokeEvalTest` and `FullEvalTest`, a human should review those tests independently so the agent is not solely grading its own work.
 
 ---
 
