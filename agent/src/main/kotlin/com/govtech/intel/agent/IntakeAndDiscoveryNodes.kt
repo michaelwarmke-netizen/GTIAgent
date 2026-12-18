@@ -40,6 +40,8 @@ internal object IntakeAndDiscoveryNodes {
                     maxTokens = deps.contextConfig.maxPromptTokens,
                     traceId = context.invocationId,
                     sessionId = context.session.key.id ?: "unknown",
+                    modelName = deps.intakeLlm.modelName,
+                    tokenCounter = deps.tokenCounter,
                 )
                 deps.auditLogger?.logContextBudget(budgeted.auditEvent)
 

@@ -11,6 +11,7 @@ import com.govtech.intel.clients.UsaSpendingLookupResult
 import com.govtech.intel.clients.UsptoLookupPort
 import com.govtech.intel.clients.UsptoLookupResult
 import com.govtech.intel.context.ContextManagementConfig
+import com.govtech.intel.context.TokenCounter
 import com.govtech.intel.embedding.EmbeddingClient
 import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.ScopeSpec
@@ -28,12 +29,17 @@ import java.time.LocalDate
 
 /** Port that translates a raw user prompt into a structured [ScopeSpec] and scope decision. */
 fun interface IntakeLlmPort {
+    /** Model identifier used by this port, or `null` for local/mock implementations. */
+    val modelName: String? get() = null
+
     /** Analyzes [userPrompt] and returns the extracted scope specification. */
     suspend fun scope(userPrompt: String): ScopeSpec
 }
 
 /** Port that generates a schema-enforced narrative dossier from verified deterministic outputs. */
 fun interface SynthesizerLlmPort {
+    /** Model identifier used by this port, or `null` for local/mock implementations. */
+    val modelName: String? get() = null
     /** Drafts a [DossierSynthesisOutput], optionally incorporating citation guardrail [correctionFeedback]. */
     suspend fun synthesize(
         scope: ScopeSpec,
@@ -76,6 +82,7 @@ data class WorkflowDependencies(
     val documentStrategyOverrides: Map<String, String> = emptyMap(),
     val eventSummarizer: EventSummarizer = DeterministicEventSummarizer(),
     val contextConfig: ContextManagementConfig = ContextManagementConfig(),
+    val tokenCounter: TokenCounter? = null,
     val hitlReplyParser: HitlReplyParser = HitlReplyParser(),
     val today: LocalDate = LocalDate.now(),
     val skipHitl: Boolean = false,

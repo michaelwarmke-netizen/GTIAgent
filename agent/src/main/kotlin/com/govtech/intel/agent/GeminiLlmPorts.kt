@@ -8,7 +8,9 @@ import com.google.genai.Client
 import com.google.genai.types.GenerateContentConfig
 import com.google.genai.types.GenerateContentResponse
 import com.govtech.intel.config.EnvironmentConfig
+import com.govtech.intel.context.GeminiTokenCounter
 import com.govtech.intel.context.PromptBudgeter
+import com.govtech.intel.context.TokenCounter
 import com.govtech.intel.model.AppJson
 import com.govtech.intel.model.DossierSynthesisOutput
 import com.govtech.intel.model.ScopeSpec
@@ -26,7 +28,7 @@ import kotlinx.serialization.encodeToString
 /** Gemini-backed [IntakeLlmPort] using structured JSON response schema enforcement. */
 class GeminiIntakeLlmPort(
     private val client: Client,
-    private val modelName: String,
+    override val modelName: String,
     private val fallbackModel: String? = EnvironmentConfig.DEFAULT_FALLBACK_MODEL,
     private val modelCaller: ResilientModelCaller = ResilientModelCaller(),
     private val onTokens: (TokenCount) -> Unit = {},
@@ -69,10 +71,11 @@ class GeminiIntakeLlmPort(
 /** Gemini-backed [SynthesizerLlmPort] producing a schema-enforced [DossierSynthesisOutput]. */
 class GeminiSynthesizerLlmPort(
     private val client: Client,
-    private val modelName: String,
+    override val modelName: String,
     private val fallbackModel: String? = EnvironmentConfig.DEFAULT_FALLBACK_MODEL,
     private val modelCaller: ResilientModelCaller = ResilientModelCaller(),
     private val maxPromptTokens: Int = EnvironmentConfig.DEFAULT_MAX_PROMPT_TOKENS,
+    private val tokenCounter: TokenCounter? = GeminiTokenCounter(client),
     private val onTokens: (TokenCount) -> Unit = {},
 ) : SynthesizerLlmPort {
     /** Convenience constructor creating a dedicated [Client] with SDK retries disabled. */
@@ -101,6 +104,8 @@ class GeminiSynthesizerLlmPort(
             correctionFeedback = correctionFeedback,
             supportingDocuments = supportingDocuments,
             maxTokens = maxPromptTokens,
+            modelName = modelName,
+            tokenCounter = tokenCounter,
         ).prompt
 
         val config = GenerateContentConfig.builder()

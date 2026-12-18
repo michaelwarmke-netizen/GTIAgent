@@ -52,6 +52,8 @@ internal object SynthesisNodes {
                     maxTokens = deps.contextConfig.maxPromptTokens,
                     traceId = context.invocationId,
                     sessionId = context.session.key.id ?: "unknown",
+                    modelName = deps.synthesizerLlm.modelName,
+                    tokenCounter = deps.tokenCounter,
                 )
                 deps.auditLogger?.logContextBudget(budgeted.auditEvent)
 

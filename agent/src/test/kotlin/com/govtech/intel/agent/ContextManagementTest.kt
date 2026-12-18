@@ -44,7 +44,7 @@ class ContextManagementTest {
     private val scope = ScopeSpec("Autonomous sonar", "autonomous sonar", listOf("sonar"))
 
     @Test
-    fun `synthesis budgeter drops lowest-scoring chunks first, compacts ranks 11+, and pins Tier 1 invariants`() {
+    fun `synthesis budgeter drops lowest-scoring chunks first, compacts ranks 11+, and pins Tier 1 invariants`() = runTest {
         val vendors = (1..14).map { rank ->
             DossierVendor(
                 rank = rank,
@@ -105,7 +105,7 @@ class ContextManagementTest {
     }
 
     @Test
-    fun `intake budgeter keeps only the sliding window of recent turns and pins summary and current prompt`() {
+    fun `intake budgeter keeps only the sliding window of recent turns and pins summary and current prompt`() = runTest {
         val turns = (1..6).map { "user: turn number $it" }
         val res = PromptBudgeter.budgetIntake(
             compactedSummary = "Prior summary about coastal buoys.",

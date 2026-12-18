@@ -1,5 +1,7 @@
 # GovTech Market-Gap & Build/Buy/Partner Intelligence Agent
 
+> **Resilience, Context Management, Evals & CI Guide:** See [RESILIENCE_AND_EVALS.md](RESILIENCE_AND_EVALS.md) for the resiliency strategy, context management approach, eval dataset rationale, CI gate logic, working comparisons, and manual trial. For a plain-language tour of all 10 tickets, see [docs/rag-ingestion-resilience-evals-walkthrough.md](docs/rag-ingestion-resilience-evals-walkthrough.md).
+
 This tool helps organizations quickly decide whether to build a new government technology product themselves, partner with an existing vendor, or buy an established solution. It automatically cross-checks public federal R&D grants, patent records, and actual government contract spending to separate companies that ship real products from "grant mills" that repeatedly win research funding without ever delivering usable technology. What looks like a crowded market on the surface is often an unsolved, well-funded opportunity, helping teams avoid wasted engineering budgets and bad partnerships. Instead of spending weeks manually digging through disconnected government databases, decision-makers get a clear, evidence-backed **Dossier** in minutes with every claim tied to a verifiable public record.
 
 ---
